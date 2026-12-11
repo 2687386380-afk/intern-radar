@@ -37,6 +37,12 @@
 
   <main class="main">
     <section class="view" id="view-radar">
+      <div class="presets-bar">
+        <span class="presets-label">快捷视图</span>
+        <div class="presets" id="presets"></div>
+        <button type="button" class="btn btn-small btn-mint" id="btn-preset-save">＋ 保存当前筛选</button>
+      </div>
+
       <form class="filters" id="filters" autocomplete="off">
         <label class="field field-wide">
           <span class="field-label">关键词 <kbd class="kbd">/</kbd></span>
@@ -116,9 +122,15 @@
       <div class="section-head">
         <div>
           <h2 class="section-title">个人投递看板</h2>
-          <p class="section-sub">本地 SQLite 持久化，可记录投递日期、内推码、备注与下次面试时间。</p>
+          <p class="section-sub">本地 SQLite 持久化，可记录投递日期、内推码、备注与下次面试时间；CSV / JSON 一键导出，方便用 Excel / Notion 复盘转化率或换设备迁移。</p>
         </div>
-        <a class="btn btn-yellow" id="btn-export" href="/api/pipeline/export.md" download>导出 Markdown</a>
+        <div class="head-actions">
+          <a class="btn btn-yellow" id="btn-export" href="/api/pipeline/export.md" download>导出 Markdown</a>
+          <a class="btn btn-mint" id="btn-export-csv" href="/api/pipeline/export.csv" download>导出 CSV</a>
+          <a class="btn btn-ghost" id="btn-backup" href="/api/pipeline/backup.json" download>备份 JSON</a>
+          <button type="button" class="btn btn-ghost" id="btn-restore">恢复备份</button>
+          <input type="file" id="restore-input" accept="application/json,.json" hidden>
+        </div>
       </div>
       <div class="funnel-wrap">
         <h3 class="sub-title funnel-title">投递漏斗</h3>

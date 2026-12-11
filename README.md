@@ -1,24 +1,91 @@
+<div align="center">
+
 # Intern & NewGrad Radar
 
-面向 **计算机 / AI / 数据科学** 本科生与研究生的实习与校招一站式聚合站。
-聚合 **寒暑假实习、日常实习 / Co-op、校招 New Grad** 三类岗位，来源全部是**公开、免登录**的官方招聘接口与开源社区榜单。
+**CS / AI 实习与校招一站式聚合雷达 —— 岗位发现 + 投递看板 + 技能缺口分析**
 
-- 端口：`8097`
-- 技术栈：**纯 Python 标准库**（`http.server` + `sqlite3` + `urllib.request`）+ 纯静态前端（零 CDN、零 npm、零 pip）
-- 数据：本地 SQLite（`data/radar.db`），启动后可在页面一键全源刷新
-- **双模式**：本地跑 `server.py` 走 `/api/...`；部署到 GitHub Pages 等纯静态托管时，前端自动降级为读取 `./data/snapshot.json`（由 GitHub Actions 每 12 小时重新抓取并提交）
+`纯 Python 标准库` · `纯静态零 CDN` · `零账号` · `投递数据只在本机`
+
+[![tests](https://img.shields.io/badge/tests-156%20passing-brightgreen)](https://github.com/2687386380-afk/intern-radar)
+[![stdlib](https://img.shields.io/badge/python-stdlib%20only-2d5bff)](https://github.com/2687386380-afk/intern-radar)
+[![no CDN](https://img.shields.io/badge/CDN-none-ff4d5e)](https://github.com/2687386380-afk/intern-radar)
+[![theme](https://img.shields.io/badge/theme-light%20%2F%20dark-ffe600)](https://github.com/2687386380-afk/intern-radar)
+
+### 🌐 在线访问（公网版）
+
+# <https://2687386380-afk.github.io/intern-radar/>
+
+纯静态快照模式 · GitHub Actions 每 12 小时自动更新 · 无需登录、无需安装
+
+[2 步本地运行](#2-步本地运行) · [竞品差异对比](#竞品差异对比) · [反馈渠道](#反馈渠道) · [完整审计](docs/COMPETITIVE_AUDIT.md)
+
+</div>
 
 ---
 
-## 在线访问 / 本地运行与反馈渠道
+## 在线访问 / 2 步本地运行与反馈渠道
 
-- **在线访问（公网版）**：`https://<你的用户名>.github.io/<仓库名>/static/` — 纯静态快照模式，GitHub Actions 每 12 小时自动同步
-- **本地运行**：`C:\msys64\ucrt64\bin\python.exe server.py` → 浏览器打开 `http://127.0.0.1:8097`
-- **反馈渠道**：页面顶栏「? 说明 & 反馈」按钮（内含 30 秒上手、开源定位与联系方式）· [GitHub Issues](https://github.com/2687386380-afk/intern-radar/issues) · 邮箱 `2687386380@qq.com`
+**在线访问（公网版）**：<https://2687386380-afk.github.io/intern-radar/>（静态快照模式，数据由 GitHub Actions 每 12 小时自动重抓并提交；
+若你的 Pages 是按仓库根目录部署，页面入口为 `/static/`）。
+
+**2 步本地运行**：
+
+```bash
+# 1. 启动本地服务（端口 8097）
+C:\msys64\ucrt64\bin\python.exe server.py
+
+# 2. 浏览器打开 http://127.0.0.1:8097
+```
+
+**反馈渠道**：页面顶栏「? 说明 & 反馈」按钮（30 秒上手 + 联系方式） ·
+[GitHub Issues](https://github.com/2687386380-afk/intern-radar/issues) ·
+邮箱 `2687386380@qq.com` · 作者主页 [zhuoyixie.com](https://zhuoyixie.com)
 
 ---
 
-## 启动
+## 竞品差异对比
+
+| 维度 | SimplifyJobs / PittCSC 榜单 | Levels.fyi | Notion 投递追踪表 | **Intern & NewGrad Radar** |
+| --- | --- | --- | --- | --- |
+| 岗位发现 | ✅ 1500+ 岗位，机器人日更 | ✅ 岗位搜索 | ❌ 需自己去别处找 | ✅ Greenhouse / Lever / 社区榜单多源聚合 + 自动分类 |
+| 筛选效率 | ❌ 只有表格，不能组合筛选 | ✅ 强筛选但**不保存视图** | — | ✅ 多维筛选 + **一键快捷视图（可自存常用组合）** |
+| 新鲜度 | ⚠️ 只有 `Age` 列，过期岗位仍占行 | ⚠️ 有发布时间 | ❌ 靠人肉 | ✅ `NEW` / `X 天前` 徽章，只用真实时间戳，绝不补造 |
+| 投递状态追踪 | ❌ 只读清单 | ❌ 无 | ✅ 手工录入 | ✅ 6 态状态机看板 + 投递漏斗 |
+| 复盘导出 | ❌ | ❌ | ⚠️ 手动导 CSV | ✅ **CSV（BOM + 防公式注入）/ Markdown / JSON 备份恢复** |
+| 跨设备 | ❌ | ❌ | ✅ 云端 | ⚠️ 不做云端（隐私），用 **JSON 一键备份 / 恢复** 搬运 |
+| 国内校招 | ❌ | ❌ | ⚠️ 自己贴链接 | ✅ 官方校招直达墙（不绕过登录墙） |
+| 隐私 / 成本 | 公开仓库 | 需账号 | 需账号 + 云存储 | ✅ 零账号、零第三方、投递数据只在本机 |
+
+> 完整拆解与「刻意不做什么」的边界见 [docs/COMPETITIVE_AUDIT.md](docs/COMPETITIVE_AUDIT.md)。
+
+---
+
+## 功能一览
+
+| 页面 | 能力 |
+| --- | --- |
+| 岗位雷达 | 关键词 / 方向 / 岗位类型 / 地区 / 公司 / 发布时间 秒级筛选；「仅看 7 天内 / 30 天内新岗」芯片；卡片带 `NEW` / `X 天前` 新鲜度徽章（只依据源站发布时间或本库首次入库时间）；每条岗位可「去官网投递」「加入投递看板」或「屏蔽」 |
+| **快捷视图** | **3 个内置高频视图（2027 暑期 AI/ML 实习 · 近 7 天新开 SWE 岗 · 国内大厂直达）+ 把当前筛选组合一键存成常用按钮（`localStorage`，最多 8 个，可单条删除）；实时模式与静态快照模式通用** |
+| 屏蔽与恢复 | 屏蔽的岗位存入本地 SQLite，默认不再刷屏；筛选条一键「查看已隐藏岗位」并逐条恢复 |
+| 快捷键 | `/` 聚焦搜索框、`Esc` 关闭弹窗或清空搜索；搜索框输入即防抖检索，筛选条件以可点击的胶囊展示 |
+| 投递看板 | 本地持久化的 6 态状态机：待投递 → 已投递 → 笔试中 → 面试中 → Offer / 已归档；记录投递日期、内推码、备注、下次面试时间 |
+| **导出与备份** | **导出 CSV（UTF-8 BOM 防 Excel 中文乱码 + 防公式注入）/ 导出 Markdown；JSON 一键备份与严格校验恢复，换设备直接搬运进度** |
+| 技能缺口雷达 | 基于真实入库岗位统计技能需求，勾选已掌握技能后给出 Top 3 高回报缺口，点击直接筛出对应岗位 |
+| 国内校招直达 | 大厂 / AI 独角兽 / 量化 三组官方校招入口卡片，全部为官方站点直达 |
+| 数据源与同步 | 查看每个源的上次同步结果与健康状态、单源「单独重试该源」、在线添加新的 Board slug、查看同步日志 |
+| 手动添加 | 「+ 手动添加岗位」录入内推 / 群消息 / 无公开 API 的岗位，统一进本地库追踪 |
+
+刷新反馈会明确区分三种状态：**全部成功**（成功源数 + 新增岗位数）、**部分成功**（成功源数 / 总源数 + 新增岗位数，失败源可直接在横幅里单独重试）、**离线缓存**（全部源不可达时提示当前展示的是本地缓存及上次成功同步时间）。
+
+分类引擎（`crawler.py`）基于关键词规则自动打标：
+
+- **岗位类型**：`intern_summer`（寒暑假实习）/ `intern_daily`（日常实习、Co-op、学期内实习）/ `newgrad`（校招、New Grad、应届）
+- **方向**：`research` / `ai_ml` / `data_quant` / `systems` / `backend` / `frontend`（一条岗位可命中多个方向标签，第一个命中项为主方向）
+- **地区**：`US` / `China` / `Global/Remote`
+
+---
+
+## 启动（详细参数）
 
 ```bash
 C:\msys64\ucrt64\bin\python.exe server.py
@@ -79,13 +146,13 @@ python scripts/export_snapshot.py --out /tmp/snap.json  # 自定义输出
 约一分钟后站点生效，访问：
 
 ```
-https://<你的用户名>.github.io/<仓库名>/static/
+https://<你的用户名>.github.io/<仓库名>/
 ```
 
 前端会自动探测：先请求 `/api/status`，返回 404 / 不可用时无缝加载 `./data/snapshot.json`，
 顶栏显示「静态快照模式 · 更新于 YYYY-MM-DD HH:MM UTC」。
 投递看板与已隐藏岗位**降级存储在浏览器 `localStorage`**（`radar-snapshot-pipeline` / `radar-snapshot-hidden`），
-其余只读能力（岗位筛选、技能缺口雷达、国内直达墙、数据源健康）全部照常。
+其余只读能力（岗位筛选、快捷视图、技能缺口雷达、国内直达墙、数据源健康）全部照常。
 
 > 想要更干净的根路径，可把 Pages 源改成 **GitHub Actions** 并发布 `static/` 目录作为站点根；
 > 因为页面资源全部使用相对路径（`styles.css` / `app.js` / `./data/snapshot.json`），两种发布方式都能直接工作。
@@ -106,30 +173,8 @@ https://<你的用户名>.github.io/<仓库名>/static/
 | --- | --- |
 | 立即全源刷新 / 单源重试 | 提示只读（数据由 Actions 定时更新） |
 | 手动添加岗位 / 新增数据源 | 同上，不会写入任何远端 |
-| 投递看板、已隐藏岗位 | 完整可用，数据存在浏览器 `localStorage`（换浏览器 / 清缓存即清空） |
-| 导出 Markdown | 仍可用（前端本地生成并下载） |
-
----
-
-## 功能一览
-
-| 页面 | 能力 |
-| --- | --- |
-| 岗位雷达 | 关键词 / 方向 / 岗位类型 / 地区 / 公司 / 发布时间 秒级筛选；「仅看 7 天内 / 30 天内新岗」芯片；卡片带 `NEW` / `X 天前` 新鲜度徽章（只依据源站发布时间或本库首次入库时间）；每条岗位可「去官网投递」「加入投递看板」或「屏蔽」 |
-| 屏蔽与恢复 | 屏蔽的岗位存入本地 SQLite，默认不再刷屏；筛选条一键「查看已隐藏岗位」并逐条恢复 |
-| 快捷键 | `/` 聚焦搜索框、`Esc` 关闭弹窗或清空搜索；搜索框输入即防抖检索，筛选条件以可点击的胶囊展示 |
-| 投递看板 | 本地持久化的 6 态状态机：待投递 → 已投递 → 笔试中 → 面试中 → Offer / 已归档；记录投递日期、内推码、备注、下次面试时间；一键导出 Markdown 表格（可直接贴进 Notion） |
-| 国内校招直达 | 大厂 / AI 独角兽 / 量化 三组官方校招入口卡片，全部为官方站点直达 |
-| 数据源与同步 | 查看每个源的上次同步结果与健康状态、单源「单独重试该源」、在线添加新的 Board slug、查看同步日志 |
-| 手动添加 | 「+ 手动添加岗位」录入内推 / 群消息 / 无公开 API 的岗位，统一进本地库追踪 |
-
-刷新反馈会明确区分三种状态：**全部成功**（成功源数 + 新增岗位数）、**部分成功**（成功源数 / 总源数 + 新增岗位数，失败源可直接在横幅里单独重试）、**离线缓存**（全部源不可达时提示当前展示的是本地缓存及上次成功同步时间）。
-
-分类引擎（`crawler.py`）基于关键词规则自动打标：
-
-- **岗位类型**：`intern_summer`（寒暑假实习）/ `intern_daily`（日常实习、Co-op、学期内实习）/ `newgrad`（校招、New Grad、应届）
-- **方向**：`research` / `ai_ml` / `data_quant` / `systems` / `backend` / `frontend`（一条岗位可命中多个方向标签，第一个命中项为主方向）
-- **地区**：`US` / `China` / `Global/Remote`
+| 投递看板、已隐藏岗位 | 完整可用，数据存在浏览器 `localStorage`（换浏览器 / 清缓存即清空，**请用「备份 JSON」导出后在新设备恢复**） |
+| 快捷视图 / 导出 Markdown / 导出 CSV / 备份 JSON / 恢复备份 | 完整可用，全部在浏览器本地完成 |
 
 ---
 
@@ -214,15 +259,17 @@ GitHub 榜单源需使用 `raw.githubusercontent.com` / `github.com` 域名，�
 intern-radar/
 ├── server.py          # HTTP 服务 + JSON API + 静态资源（端口 8097）
 ├── crawler.py         # 多源并发抓取 + 解析 + 分类引擎 + 失败隔离
-├── db.py              # SQLite 存储、去重检索、投递状态机、Markdown 导出
+├── db.py              # SQLite 存储、去重检索、投递状态机、Markdown / CSV 导出、JSON 备份恢复
 ├── sources.json       # 数据源配置（Greenhouse / Lever / GitHub 榜单）
 ├── direct_wall.json   # 国内官方校招直达入口
+├── docs/
+│   └── COMPETITIVE_AUDIT.md   # 竞品对标 + 痛点审计 + 落地修复边界
 ├── scripts/
 │   └── export_snapshot.py   # 导出静态托管用的公开快照（GitHub Actions 调用）
 ├── .github/workflows/
 │   └── update-intern-radar.yml   # 每 12 小时自动重抓并提交快照
 ├── static/            # 纯静态前端（index.html / styles.css / app.js / data/snapshot.json）
-├── tests/             # 离线自动化测试（115 项）
+├── tests/             # 离线自动化测试
 └── data/radar.db      # 运行后自动生成的本地数据库
 ```
 
@@ -249,7 +296,11 @@ GitHub 榜单体积大、跨境链路慢，可在 `sources.json` 里用 `timeout
 | POST | `/api/pipeline` | 创建 / 流转投递记录（非法状态迁移返回 400） |
 | DELETE | `/api/pipeline/<job_uid>` | 移出看板 |
 | GET | `/api/pipeline/export.md` | 导出 Markdown 表格 |
+| GET | `/api/pipeline/export.csv` | 导出 CSV（UTF-8 BOM + 防公式注入） |
+| GET | `/api/pipeline/backup.json` | 导出看板 JSON 备份 |
+| POST | `/api/pipeline/restore` | 恢复备份（严格校验，任何一处不合规整体拒绝） |
 | GET | `/api/wall` | 国内官方校招直达墙 |
 
 安全约定：响应头带 `Content-Security-Policy: default-src 'self'`（无内联脚本 / 样式）、`X-Content-Type-Options: nosniff`；
-前端所有接口数据都通过 `textContent` 写入 DOM，链接只接受 `http/https`；静态资源做了目录逃逸防护。
+前端所有接口数据都通过 `textContent` 写入 DOM，链接只接受 `http/https`；静态资源做了目录逃逸防护；
+CSV 导出会中和 `=` `+` `-` `@` 开头的单元格，防止 Excel / Numbers 把备注当公式执行。

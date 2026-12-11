@@ -33,8 +33,40 @@
   var NEW_WINDOW_DAYS = 3;                 // 与 db.NEW_WINDOW_DAYS 保持一致
   var LS_HIDDEN = "radar-snapshot-hidden";
   var LS_PIPELINE = "radar-snapshot-pipeline";
+  var LS_PRESETS = "radar-filter-presets";
   var SNAPSHOT_PATH = "./data/snapshot.json";
   var SNAPSHOT_READONLY = "静态快照模式不支持在线操作：数据由 GitHub Actions 每 12 小时自动更新";
+
+  // 快捷视图：3 个内置高频组合 + 用户自存（localStorage），实时与快照模式共用
+  var PRESET_KEYS = ["q", "direction", "job_type", "region", "company",
+                     "since_days", "fresh_days", "hidden", "skill"];
+  var MAX_CUSTOM_PRESETS = 8;
+  var BUILTIN_PRESETS = [
+    {
+      id: "builtin:summer-ai-ml", builtin: true, view: "radar",
+      label: "2027 暑期 AI/ML 实习",
+      filters: { job_type: "intern_summer", direction: "ai_ml" },
+    },
+    {
+      id: "builtin:fresh-swe-7d", builtin: true, view: "radar",
+      label: "近 7 天新开 SWE 岗",
+      filters: { direction: "backend", fresh_days: "7" },
+    },
+    {
+      id: "builtin:cn-direct-wall", builtin: true, view: "wall",
+      label: "国内大厂直达",
+      filters: {},
+    },
+  ];
+
+  // 与 db.py 的 CSV / 备份契约保持一致
+  var CSV_FORMULA_PREFIXES = "=+-@\t\r";
+  var BACKUP_VERSION = 1;
+  var BACKUP_FIELD_LIMITS = {
+    applied_date: 40, referral_code: 80, notes: 2000, next_interview: 40,
+  };
+  var MAX_BACKUP_ITEMS = 5000;
+  var MAX_BACKUP_UID = 120;
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -396,16 +428,225 @@
     return lines.join("\n");
   }
 
-  function exportPipeline() {
-    var blob = new Blob([snapshotExportMarkdown()], { type: "text/markdown;charset=utf-8" });
+  function downloadBlob(text, filename, mime) {
+    var blob = new Blob([text], { type: mime });
     var href = URL.createObjectURL(blob);
     var link = document.createElement("a");
     link.href = href;
-    link.download = "intern-radar-pipeline.md";
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     window.setTimeout(function () { URL.revokeObjectURL(href); }, 1000);
+  }
+
+  function exportPipeline() {
+    downloadBlob(
+      snapshotExportMarkdown(), "intern-radar-pipeline.md", "text/markdown;charset=utf-8"
+    );
+  }
+
+  /* ------------------------------------------------------------ CSV 导出 / JSON 备份恢复 */
+
+  function sortedPipelineItems(items) {
+    var order = {};
+    (labels().pipeline_statuses || []).forEach(function (status, index) { order[status] = index; });
+    return (items || []).slice().sort(function (left, right) {
+      var byStatus = (order[left.status] === undefined ? 99 : order[left.status])
+        - (order[right.status] === undefined ? 99 : order[right.status]);
+      if (byStatus !== 0) { return byStatus; }
+      return String(left.company || "").localeCompare(String(right.company || ""));
+    });
+  }
+
+  function csvCell(value) {
+    var text = value === null || value === undefined ? "" : String(value);
+    text = text.replace(/\r\n?/g, "\n");
+    var stripped = text.replace(/^\s+/, "");
+    if (stripped && CSV_FORMULA_PREFIXES.indexOf(stripped.charAt(0)) !== -1) {
+      text = "'" + text;  // Excel / Numbers 会把 = + - @ 开头当公式执行
+    }
+    if (/[",\n]/.test(text)) { text = '"' + text.replace(/"/g, '""') + '"'; }
+    return text;
+  }
+
+  var CSV_COLUMNS = [
+    ["company", "公司"], ["title", "岗位"], ["location", "地点"], ["status_label", "状态"],
+    ["applied_date", "投递日期"], ["referral_code", "内推码"], ["next_interview", "下次面试"],
+    ["notes", "备注"], ["url", "申请链接"], ["updated_at", "更新时间"],
+  ];
+
+  function pipelineCsv(items) {
+    var rows = [CSV_COLUMNS.map(function (column) { return column[1]; }).join(",")];
+    sortedPipelineItems(items).forEach(function (item) {
+      rows.push(CSV_COLUMNS.map(function (column) {
+        return csvCell(item[column[0]]);
+      }).join(","));
+    });
+    return "\ufeff" + rows.join("\r\n") + "\r\n";  // BOM 防 Excel 中文乱码
+  }
+
+  function exportPipelineCsv() {
+    downloadBlob(pipelineCsv(state.pipeline), "intern-radar-pipeline.csv", "text/csv;charset=utf-8");
+  }
+
+  function pipelineBackup(items) {
+    return {
+      version: BACKUP_VERSION,
+      exported_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      items: (items || []).map(function (item) {
+        return {
+          job_uid: item.job_uid,
+          status: item.status,
+          applied_date: item.applied_date || "",
+          referral_code: item.referral_code || "",
+          notes: item.notes || "",
+          next_interview: item.next_interview || "",
+          updated_at: item.updated_at || "",
+          job: {
+            company: item.company || "", title: item.title || "", location: item.location || "",
+            url: item.url || "", job_type: item.job_type || "", direction: item.direction || "",
+            region: item.region || "", source_label: item.source_label || "",
+            is_manual: !!item.is_manual,
+          },
+        };
+      }),
+    };
+  }
+
+  function exportBackup() {
+    downloadBlob(
+      JSON.stringify(pipelineBackup(state.pipeline), null, 2) + "\n",
+      "intern-radar-pipeline-backup.json",
+      "application/json;charset=utf-8"
+    );
+  }
+
+  function validateBackup(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new Error("备份内容必须是 JSON 对象");
+    }
+    if (payload.version !== BACKUP_VERSION) {
+      throw new Error("不支持的备份版本：" + String(payload.version));
+    }
+    if (!Array.isArray(payload.items)) { throw new Error("备份内容缺少 items 数组"); }
+    if (payload.items.length > MAX_BACKUP_ITEMS) {
+      throw new Error("备份条目过多（上限 " + MAX_BACKUP_ITEMS + "）");
+    }
+    var statuses = labels().pipeline_statuses || [];
+    var seen = {};
+    return payload.items.map(function (item, index) {
+      var where = "items[" + index + "]";
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        throw new Error(where + " 必须是对象");
+      }
+      if (typeof item.job_uid !== "string" || !item.job_uid.trim()) {
+        throw new Error(where + ".job_uid 缺失");
+      }
+      var uid = item.job_uid.trim();
+      if (uid.length > MAX_BACKUP_UID) {
+        throw new Error(where + ".job_uid 超过 " + MAX_BACKUP_UID + " 字符");
+      }
+      if (seen[uid]) { throw new Error(where + ".job_uid 重复：" + uid); }
+      seen[uid] = true;
+      if (typeof item.status !== "string" || statuses.indexOf(item.status) === -1) {
+        throw new Error(where + ".status 非法：" + String(item.status));
+      }
+      var record = { job_uid: uid, status: item.status };
+      Object.keys(BACKUP_FIELD_LIMITS).forEach(function (field) {
+        var value = item[field] === undefined || item[field] === null ? "" : item[field];
+        if (typeof value !== "string") { throw new Error(where + "." + field + " 必须是字符串"); }
+        if (value.length > BACKUP_FIELD_LIMITS[field]) {
+          throw new Error(where + "." + field + " 超过 " + BACKUP_FIELD_LIMITS[field] + " 字符");
+        }
+        record[field] = value;
+      });
+      if (item.job && typeof item.job === "object" && !Array.isArray(item.job)) {
+        record.job = item.job;
+      }
+      return record;
+    });
+  }
+
+  function restoreBackup(payload) {
+    var records = validateBackup(payload);
+    if (state.mode !== "snapshot") {
+      return postJson("/api/pipeline/restore", {
+        version: BACKUP_VERSION, items: records,
+      });
+    }
+    var restored = 0;
+    var skipped = [];
+    var next = state.localPipeline.slice();
+    records.forEach(function (record) {
+      var job = state.jobByUid[record.job_uid] || record.job;
+      if (!job || !job.title || !job.company) { skipped.push(record.job_uid); return; }
+      var entry = {
+        job_uid: record.job_uid,
+        status: record.status,
+        status_label: statusLabel(record.status),
+        allowed_next: pipelineTransitions(record.status),
+        applied_date: record.applied_date,
+        referral_code: record.referral_code,
+        notes: record.notes,
+        next_interview: record.next_interview,
+        updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+        company: job.company, title: job.title, location: job.location || "", url: job.url || "",
+        job_type: job.job_type || "", direction: job.direction || "", region: job.region || "",
+        source_label: job.source_label || "", is_manual: !!job.is_manual,
+      };
+      next = next.filter(function (item) { return item.job_uid !== record.job_uid; });
+      next.push(entry);
+      restored += 1;
+    });
+    state.localPipeline = next;
+    lsWrite(LS_PIPELINE, state.localPipeline);
+    return Promise.resolve({ ok: true, restored: restored, skipped: skipped });
+  }
+
+  function readFileText(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || "")); };
+      reader.onerror = function () { reject(new Error("读取文件失败")); };
+      reader.readAsText(file, "utf-8");
+    });
+  }
+
+  function handleRestoreFile(file) {
+    if (!file) { return; }
+    readFileText(file).then(function (text) {
+      var payload;
+      try { payload = JSON.parse(text); }
+      catch (err) { throw new Error("不是合法的 JSON 文件"); }
+      return restoreBackup(payload);
+    }).then(function (result) {
+      var skipped = (result.skipped || []).length;
+      toast("已恢复 " + result.restored + " 条投递记录"
+        + (skipped ? "，跳过 " + skipped + " 条（本机库没有该岗位）" : ""));
+      return refreshPipeline();
+    }).catch(function (err) {
+      toast("恢复失败：" + err.message, true);
+    });
+  }
+
+  function initPipelineTransfer() {
+    $("btn-export-csv").addEventListener("click", function (event) {
+      if (state.mode !== "snapshot") { return; }  // API 模式直接下载服务端 CSV
+      event.preventDefault();
+      exportPipelineCsv();
+    });
+    $("btn-backup").addEventListener("click", function (event) {
+      if (state.mode !== "snapshot") { return; }
+      event.preventDefault();
+      exportBackup();
+    });
+    $("btn-restore").addEventListener("click", function () { $("restore-input").click(); });
+    $("restore-input").addEventListener("change", function () {
+      var file = $("restore-input").files && $("restore-input").files[0];
+      $("restore-input").value = "";
+      handleRestoreFile(file);
+    });
   }
 
   function labels() {
@@ -526,6 +767,146 @@
       if (filters[key]) { params.set(key, filters[key]); }
     });
     return params.toString();
+  }
+
+  /* ------------------------------------------------------------ 快捷视图（Saved Filter Presets） */
+
+  function sanitizeFilters(filters) {
+    var clean = {};
+    PRESET_KEYS.forEach(function (key) {
+      var value = filters ? filters[key] : "";
+      if (typeof value !== "string" || !value) { return; }
+      if (key === "hidden" && value === "exclude") { return; }  // 默认值不存
+      clean[key] = value;
+    });
+    return clean;
+  }
+
+  function loadCustomPresets() {
+    var stored = lsRead(LS_PRESETS, []);
+    if (!Array.isArray(stored)) { return []; }
+    return stored.filter(function (item) {
+      return !!item && typeof item === "object" && typeof item.id === "string"
+        && typeof item.label === "string" && !!item.filters
+        && typeof item.filters === "object" && !Array.isArray(item.filters);
+    }).slice(0, MAX_CUSTOM_PRESETS).map(function (item) {
+      return {
+        id: item.id, builtin: false, view: "radar",
+        label: item.label, filters: sanitizeFilters(item.filters),
+      };
+    });
+  }
+
+  function presetSignature(filters) {
+    return PRESET_KEYS.map(function (key) {
+      return key + "=" + (filters[key] || "");
+    }).join("&");
+  }
+
+  function describeFilters(filters) {
+    var parts = [];
+    if (filters.q) { parts.push("关键词 " + filters.q); }
+    if (filters.direction) { parts.push(directionLabel(filters.direction)); }
+    if (filters.job_type) { parts.push(jobTypeLabel(filters.job_type)); }
+    if (filters.region) { parts.push(filters.region); }
+    if (filters.company) { parts.push(filters.company); }
+    if (filters.since_days) { parts.push(filters.since_days + " 天内发布"); }
+    if (filters.fresh_days) { parts.push(filters.fresh_days + " 天内新岗"); }
+    if (filters.skill) { parts.push("技能 " + skillLabel(filters.skill)); }
+    if (filters.hidden === "only") { parts.push("已隐藏岗位"); }
+    return parts.join(" · ") || "全部岗位";
+  }
+
+  function setSelectValue(select, value, labelFor) {
+    if (!value) { select.value = ""; return; }
+    var exists = Array.prototype.some.call(select.options, function (option) {
+      return option.value === value;
+    });
+    if (!exists) {  // 空库 / 新快照里还没有该选项时补一个，保证预设始终能选中
+      var option = el("option", "", labelFor(value));
+      option.value = value;
+      select.appendChild(option);
+    }
+    select.value = value;
+  }
+
+  function applyPreset(preset) {
+    var filters = sanitizeFilters(preset.filters);
+    $("f-q").value = filters.q || "";
+    setSelectValue($("f-direction"), filters.direction || "", directionLabel);
+    setSelectValue($("f-job_type"), filters.job_type || "", jobTypeLabel);
+    setSelectValue($("f-region"), filters.region || "", function (value) { return value; });
+    setSelectValue($("f-company"), filters.company || "", function (value) { return value; });
+    setSelectValue($("f-since"), filters.since_days || "", function (value) { return value; });
+    state.freshDays = filters.fresh_days || "";
+    state.skillFilter = filters.skill || "";
+    state.hiddenMode = filters.hidden === "only" ? "only" : "exclude";
+    renderSkillChip();
+    renderChips();
+    if (preset.view && preset.view !== "radar") { switchView(preset.view); return; }
+    switchView("radar");
+    loadJobs();
+  }
+
+  function saveCurrentPreset() {
+    var filters = sanitizeFilters(currentFilters());
+    if (!Object.keys(filters).length) {
+      toast("当前没有筛选条件可保存", true);
+      return;
+    }
+    var presets = loadCustomPresets();
+    var signature = presetSignature(filters);
+    if (presets.some(function (item) { return presetSignature(item.filters) === signature; })) {
+      toast("这个筛选组合已经保存过了");
+      return;
+    }
+    if (presets.length >= MAX_CUSTOM_PRESETS) {
+      toast("最多保存 " + MAX_CUSTOM_PRESETS + " 个自定义视图，请先删除一个", true);
+      return;
+    }
+    var label = describeFilters(filters);
+    presets.push({
+      id: "custom:" + new Date().getTime(), builtin: false, view: "radar",
+      label: label, filters: filters,
+    });
+    lsWrite(LS_PRESETS, presets);
+    renderPresets();
+    toast("已保存快捷视图：" + label);
+  }
+
+  function deletePreset(id) {
+    lsWrite(LS_PRESETS, loadCustomPresets().filter(function (item) { return item.id !== id; }));
+    renderPresets();
+    toast("已删除自定义视图");
+  }
+
+  function renderPresets() {
+    var box = $("presets");
+    clear(box);
+    BUILTIN_PRESETS.concat(loadCustomPresets()).forEach(function (preset) {
+      var wrap = el("span", preset.builtin ? "preset" : "preset preset-custom");
+      var button = el("button", "chip", preset.label);
+      button.type = "button";
+      button.title = preset.builtin
+        ? "内置快捷视图：" + describeFilters(preset.filters)
+        : describeFilters(preset.filters);
+      button.addEventListener("click", function () { applyPreset(preset); });
+      wrap.appendChild(button);
+      if (!preset.builtin) {
+        var remove = el("button", "preset-remove", "×");
+        remove.type = "button";
+        remove.title = "删除这个自定义视图";
+        remove.setAttribute("aria-label", "删除快捷视图 " + preset.label);
+        remove.addEventListener("click", function () { deletePreset(preset.id); });
+        wrap.appendChild(remove);
+      }
+      box.appendChild(wrap);
+    });
+  }
+
+  function initPresets() {
+    renderPresets();
+    $("btn-preset-save").addEventListener("click", saveCurrentPreset);
   }
 
   /* ------------------------------------------------------------ 岗位列表 */
@@ -1454,9 +1835,10 @@
     var quick = helpSection("30 秒上手");
     var steps = el("ol", "help-steps");
     [
-      "按地区 / 方向 / 新鲜度筛选，先锁定值得投的岗位",
+      "按地区 / 方向 / 新鲜度筛选，先锁定值得投的岗位；常用组合用「快捷视图」一键切换，还能把自己当前的筛选存成按钮",
       "看「技能缺口雷达」里的 JD 技能缺口分析，定位高频技能",
       "加入投递看板，用投递漏斗追踪进度；不相关的岗位一键屏蔽（本地持久化）",
+      "投递后导出 CSV（Excel / Notion 直接复盘转化率）或备份 JSON，换设备时一键恢复进度",
       "最后到「国内校招直达」，直达国内大厂官方校招墙（公网版每 12 小时自动同步）",
     ].forEach(function (text) { steps.appendChild(el("li", "", text)); });
     quick.appendChild(steps);
@@ -1552,6 +1934,8 @@
     initManualDialog();
     initHelpDialog();
     initChips();
+    initPresets();
+    initPipelineTransfer();
     initShortcuts();
     loadMySkills();
 

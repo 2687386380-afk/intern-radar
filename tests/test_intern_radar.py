@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import http.client
 import io
 import json
@@ -1779,6 +1780,603 @@ class ReadmeFeedbackTests(unittest.TestCase):
     def test_feedback_channels_are_listed(self):
         self.assertIn("https://github.com/2687386380-afk/intern-radar/issues", self.readme)
         self.assertIn("2687386380@qq.com", self.readme)
+
+
+# ---------------------------------------------------------------- CSV 导出（防公式注入）
+
+def _fixture_jobs() -> list[dict]:
+    jobs: list[dict] = []
+    for source in SOURCES[:2]:
+        result = crawler.crawl_source(
+            source, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+        )
+        jobs.extend(result["jobs"])
+    return jobs
+
+
+class PipelineCsvExportTests(unittest.TestCase):
+    """CSV 契约：表头、CRLF、RFC 4180 转义与防公式注入（= + - @ Tab CR）。"""
+
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        db.init_db(self.conn)
+        self.jobs = _fixture_jobs()
+        db.upsert_jobs(self.conn, self.jobs)
+        self.uid = self.jobs[0]["uid"]
+
+    def tearDown(self):
+        self.conn.close()
+
+    def rows(self) -> list[list[str]]:
+        return list(csv.reader(io.StringIO(db.export_csv(self.conn), newline="")))
+
+    def test_csv_header_and_line_endings(self):
+        text = db.export_csv(self.conn)
+        self.assertTrue(text.endswith("\r\n"))
+        self.assertIn("\r\n", text)
+        self.assertNotIn("\n\n", text)
+        self.assertEqual(
+            self.rows()[0],
+            ["公司", "岗位", "地点", "状态", "投递日期", "内推码", "下次面试",
+             "备注", "申请链接", "更新时间"],
+        )
+
+    def test_csv_cell_neutralises_every_formula_trigger(self):
+        for raw in ("=SUM(A1:A2)", "+1+1", "-2+3", "@SUM(1)", "\t=1", " =1", "\r=1"):
+            cell = db.csv_cell(raw)
+            self.assertTrue(cell.startswith("'"), raw)
+            self.assertIn(raw.replace("\r", "\n"), cell)
+
+    def test_csv_cell_keeps_ordinary_text_untouched(self):
+        for raw in ("已内推 REF-1", "2026-12-11", "Beijing, China", "", None, 0):
+            self.assertEqual(db.csv_cell(raw), "" if raw is None else str(raw))
+
+    def test_formula_injection_is_neutralised_end_to_end(self):
+        db.save_pipeline(
+            self.conn, self.uid, "todo",
+            notes="=HYPERLINK(\"http://evil\",\"点我\")",
+            referral_code="@SUM(1+1)",
+            applied_date="+1",
+            next_interview="-2",
+        )
+        row = self.rows()[1]
+        self.assertEqual(row[4], "'+1")
+        self.assertEqual(row[5], "'@SUM(1+1)")
+        self.assertEqual(row[6], "'-2")
+        self.assertTrue(row[7].startswith("'=HYPERLINK("))
+        # 整个文件里不应再出现裸露的公式触发单元格
+        for parsed in self.rows()[1:]:
+            for cell in parsed:
+                if cell:
+                    self.assertNotIn(cell[0], "=+-@")
+
+    def test_csv_roundtrips_commas_quotes_and_newlines(self):
+        notes = '多轮面试, "注意准备"\n第二轮\n第三轮'
+        db.save_pipeline(self.conn, self.uid, "applied", notes=notes, applied_date="2026-12-11")
+        row = self.rows()[1]
+        self.assertEqual(row[7], notes)
+        self.assertEqual(row[4], "2026-12-11")
+
+    def test_csv_empty_pipeline_is_header_only(self):
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "公司")
+
+    def test_csv_sorted_by_status_then_company(self):
+        by_company = {job["company"]: job for job in self.jobs}
+        zoox = by_company["Zoox"]
+        db.save_pipeline(self.conn, self.uid, "applied", applied_date="2026-12-11")
+        db.save_pipeline(self.conn, zoox["uid"], "todo")
+        rows = self.rows()[1:]
+        self.assertEqual([row[3] for row in rows], ["待投递", "已投递"])
+        self.assertEqual([row[0] for row in rows], ["Zoox", "Acme AI"])
+
+    def test_csv_handles_unicode_and_missing_location(self):
+        by_company = {job["company"]: job for job in self.jobs}
+        db.save_pipeline(self.conn, by_company["Zoox"]["uid"], "todo", notes="🔥 面试加油 · 日本語")
+        row = self.rows()[1]
+        self.assertEqual(row[7], "🔥 面试加油 · 日本語")
+
+
+# ---------------------------------------------------------------- JSON 备份 / 恢复
+
+class PipelineBackupTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        db.init_db(self.conn)
+        self.jobs = _fixture_jobs()
+        db.upsert_jobs(self.conn, self.jobs)
+        self.uid = self.jobs[0]["uid"]
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_backup_roundtrip_restores_every_field(self):
+        db.save_pipeline(
+            self.conn, self.uid, "applied", applied_date="2026-12-11",
+            referral_code="REF-1", notes="已内推", next_interview="2026-12-20T15:00",
+        )
+        backup = db.export_backup(self.conn)
+        self.assertEqual(backup["version"], db.BACKUP_VERSION)
+        self.assertTrue(backup["exported_at"].endswith("Z"))
+        self.assertEqual(len(backup["items"]), 1)
+        self.assertEqual(backup["items"][0]["job"]["company"], "Acme AI")
+
+        db.delete_pipeline(self.conn, self.uid)
+        self.assertEqual(db.list_pipeline(self.conn), [])
+
+        result = db.import_backup(self.conn, backup)
+        self.assertEqual(result, {"restored": 1, "skipped": []})
+        entry = db.list_pipeline(self.conn)[0]
+        self.assertEqual(entry["status"], "applied")
+        self.assertEqual(entry["applied_date"], "2026-12-11")
+        self.assertEqual(entry["referral_code"], "REF-1")
+        self.assertEqual(entry["notes"], "已内推")
+        self.assertEqual(entry["next_interview"], "2026-12-20T15:00")
+
+    def test_backup_restore_overwrites_existing_entry(self):
+        db.save_pipeline(self.conn, self.uid, "todo", notes="旧备注")
+        backup = {"version": 1, "items": [{
+            "job_uid": self.uid, "status": "offer", "notes": "新备注",
+        }]}
+        self.assertEqual(db.import_backup(self.conn, backup)["restored"], 1)
+        entry = db.list_pipeline(self.conn)[0]
+        self.assertEqual((entry["status"], entry["notes"]), ("offer", "新备注"))
+
+    def test_restore_skips_unknown_jobs_and_reports_them(self):
+        backup = {"version": 1, "items": [
+            {"job_uid": self.uid, "status": "todo"},
+            {"job_uid": "greenhouse:acme:999", "status": "todo"},
+        ]}
+        result = db.import_backup(self.conn, backup)
+        self.assertEqual(result["restored"], 1)
+        self.assertEqual(result["skipped"], ["greenhouse:acme:999"])
+        self.assertEqual(len(db.list_pipeline(self.conn)), 1)
+
+    def test_restore_rejects_every_malformed_payload(self):
+        cases = {
+            "非对象": [],
+            "版本缺失": {"items": []},
+            "版本不符": {"version": 99, "items": []},
+            "items 非数组": {"version": 1, "items": {}},
+            "条目非对象": {"version": 1, "items": ["x"]},
+            "job_uid 缺失": {"version": 1, "items": [{"status": "todo"}]},
+            "job_uid 过长": {"version": 1, "items": [
+                {"job_uid": "u" * (db.MAX_BACKUP_UID + 1), "status": "todo"}]},
+            "状态非法": {"version": 1, "items": [{"job_uid": self.uid, "status": "offered"}]},
+            "状态非字符串": {"version": 1, "items": [{"job_uid": self.uid, "status": 1}]},
+            "字段非字符串": {"version": 1, "items": [
+                {"job_uid": self.uid, "status": "todo", "notes": 123}]},
+            "字段超长": {"version": 1, "items": [
+                {"job_uid": self.uid, "status": "todo", "notes": "n" * 2001}]},
+            "job_uid 重复": {"version": 1, "items": [
+                {"job_uid": self.uid, "status": "todo"},
+                {"job_uid": self.uid, "status": "applied"}]},
+        }
+        for name, payload in cases.items():
+            with self.assertRaises(ValueError, msg=name):
+                db.import_backup(self.conn, payload)
+        self.assertEqual(db.list_pipeline(self.conn), [], name)
+
+    def test_restore_strips_control_characters(self):
+        backup = {"version": 1, "items": [
+            {"job_uid": self.uid, "status": "todo", "notes": "干净\x00\x07备注"},
+        ]}
+        db.import_backup(self.conn, backup)
+        self.assertEqual(db.list_pipeline(self.conn)[0]["notes"], "干净备注")
+
+    def test_restore_accepts_empty_items(self):
+        self.assertEqual(
+            db.import_backup(self.conn, {"version": 1, "items": []}),
+            {"restored": 0, "skipped": []},
+        )
+
+
+# ---------------------------------------------------------------- 导出 / 恢复 HTTP 接口
+
+class PipelineTransferApiTests(unittest.TestCase):
+    """CSV 下载、JSON 备份下载与恢复接口（含大请求体上限）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmpdir = Path(self.tmp.name)
+        self.sources_file = tmpdir / "sources.json"
+        self.sources_file.write_text(json.dumps({"sources": []}), encoding="utf-8")
+        self.wall_file = tmpdir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        self.app = server.App(tmpdir / "radar.db", self.sources_file, self.wall_file)
+        self.server = server.build_server("127.0.0.1", 0, self.app)
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self._log_patch = mock.patch.object(server.Handler, "log_message", lambda *a, **k: None)
+        self._log_patch.start()
+
+    def tearDown(self):
+        self._log_patch.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        with self.app.lock:
+            self.app.conn.close()
+        self.tmp.cleanup()
+
+    def request(self, path, method="GET", payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status, resp.read(), dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.read(), dict(exc.headers)
+
+    def add_job(self, index: int) -> str:
+        status, body, _ = self.request("/api/jobs/manual", method="POST", payload={
+            "company": "Co %d" % index, "title": "SWE Intern %d" % index,
+            "url": "https://example.com/%d" % index, "location": "Remote",
+            "job_type": "intern_summer", "direction": "backend",
+        })
+        self.assertEqual(status, 201, body)
+        return json.loads(body)["job"]["uid"]
+
+    def test_csv_endpoint_returns_bom_and_attachment_headers(self):
+        uid = self.add_job(1)
+        status, body, headers = self.request(
+            "/api/pipeline", method="POST",
+            payload={"job_uid": uid, "status": "todo", "notes": "=1+1"},
+        )
+        self.assertEqual(status, 200, body)
+
+        status, raw, headers = self.request("/api/pipeline/export.csv")
+        self.assertEqual(status, 200)
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "CSV 必须带 UTF-8 BOM")
+        self.assertIn("text/csv", headers["Content-Type"])
+        self.assertIn('filename="intern-radar-pipeline.csv"', headers["Content-Disposition"])
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
+        self.assertEqual(rows[0][0], "公司")
+        self.assertEqual(rows[1][7], "'=1+1")
+
+    def test_backup_endpoint_and_restore_roundtrip(self):
+        uid = self.add_job(2)
+        self.request("/api/pipeline", method="POST", payload={
+            "job_uid": uid, "status": "applied", "applied_date": "2026-12-11",
+            "referral_code": "R-1", "notes": "已内推",
+        })
+        status, raw, headers = self.request("/api/pipeline/backup.json")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers["Content-Disposition"])
+        backup = json.loads(raw.decode("utf-8"))
+        self.assertEqual(backup["version"], 1)
+        self.assertEqual(backup["items"][0]["job_uid"], uid)
+        self.assertEqual(backup["items"][0]["job"]["company"], "Co 2")
+
+        self.request("/api/pipeline/" + urllib.parse.quote(uid), method="DELETE")
+        self.assertEqual(self.request("/api/pipeline")[1].count(b"job_uid"), 0)
+
+        status, raw, _ = self.request("/api/pipeline/restore", method="POST", payload=backup)
+        self.assertEqual(status, 200, raw)
+        result = json.loads(raw)
+        self.assertEqual(result["restored"], 1)
+        self.assertEqual(result["skipped"], [])
+        items = json.loads(self.request("/api/pipeline")[1])["items"]
+        self.assertEqual(items[0]["notes"], "已内推")
+        self.assertEqual(items[0]["status"], "applied")
+
+    def test_restore_rejects_dirty_payload_with_400(self):
+        for payload in (
+            {"version": 2, "items": []},
+            {"version": 1, "items": "nope"},
+            {"version": 1, "items": [{"job_uid": "", "status": "todo"}]},
+            {"version": 1, "items": [{"job_uid": "x", "status": "hacked"}]},
+        ):
+            status, body, _ = self.request("/api/pipeline/restore", method="POST", payload=payload)
+            self.assertEqual(status, 400, body)
+            self.assertFalse(json.loads(body)["ok"])
+        self.assertEqual(json.loads(self.request("/api/pipeline")[1])["count"], 0)
+
+    def test_restore_accepts_large_body_but_other_routes_do_not(self):
+        uids = [self.add_job(index) for index in range(60)]
+        payload = {"version": 1, "items": [
+            {"job_uid": uid, "status": "todo", "notes": "n" * 2000} for uid in uids
+        ]}
+        encoded = json.dumps(payload).encode("utf-8")
+        self.assertGreater(len(encoded), server.MAX_BODY_BYTES)
+
+        status, body, _ = self.request("/api/pipeline/restore", method="POST", payload=payload)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["restored"], len(uids))
+
+        status, body, _ = self.request(
+            "/api/pipeline", method="POST", payload={"job_uid": uids[0], "notes": "x" * 90000}
+        )
+        self.assertEqual(status, 413, body)
+
+
+# ---------------------------------------------------------------- 快捷视图（Saved Filter Presets）
+
+class FilterPresetContractTests(unittest.TestCase):
+    def setUp(self):
+        self.script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+
+    def builtin_block(self) -> str:
+        start = self.script.index("var BUILTIN_PRESETS = [")
+        end = self.script.index("];", start)
+        return self.script[start:end]
+
+    def function_body(self, name: str) -> str:
+        start = self.script.index("function %s(" % name)
+        end = self.script.index("\n  function ", start + 1)
+        return self.script[start:end]
+
+    def test_preset_bar_markup_exists(self):
+        for needle in ('id="presets"', 'id="btn-preset-save"', "快捷视图", "保存当前筛选"):
+            self.assertIn(needle, self.html)
+
+    def test_three_builtin_presets_are_shipped(self):
+        block = self.builtin_block()
+        for label in ("2027 暑期 AI/ML 实习", "近 7 天新开 SWE 岗", "国内大厂直达"):
+            self.assertIn(label, block)
+        self.assertEqual(block.count("builtin: true"), 3)
+
+    def test_builtin_preset_filters_use_valid_enum_values(self):
+        block = self.builtin_block()
+        for value in re.findall(r'job_type: "([^"]+)"', block):
+            self.assertIn(value, crawler.JOB_TYPES)
+        for value in re.findall(r'direction: "([^"]+)"', block):
+            self.assertIn(value, crawler.DIRECTIONS)
+        for value in re.findall(r'fresh_days: "([^"]+)"', block):
+            self.assertTrue(value.isdigit() and int(value) > 0)
+
+    def test_presets_are_stored_in_localstorage_with_cap(self):
+        for needle in ('LS_PRESETS = "radar-filter-presets"', "MAX_CUSTOM_PRESETS",
+                       "lsWrite(LS_PRESETS", "saveCurrentPreset", "deletePreset",
+                       "renderPresets", "applyPreset", "describeFilters"):
+            self.assertIn(needle, self.script)
+
+    def test_presets_work_in_both_modes_without_api_calls(self):
+        for name in ("applyPreset", "saveCurrentPreset", "deletePreset", "renderPresets"):
+            body = self.function_body(name)
+            self.assertNotIn("/api/", body, name)
+            self.assertNotIn('state.mode === "snapshot"', body, name)
+
+    def test_preset_buttons_never_use_unsafe_dom_sinks(self):
+        body = self.function_body("renderPresets")
+        for forbidden in ("innerHTML", "outerHTML", "document.write"):
+            self.assertNotIn(forbidden, body)
+        self.assertIn("textContent", self.script)
+
+    def test_preset_styles_exist(self):
+        for needle in (".presets-bar", ".preset", ".preset-remove", ".head-actions"):
+            self.assertIn(needle, self.css)
+
+
+class FilterPresetApiTests(unittest.TestCase):
+    """内置预设的筛选组合在服务端真实可用（实时模式）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmpdir = Path(self.tmp.name)
+        self.sources_file = tmpdir / "sources.json"
+        self.sources_file.write_text(
+            json.dumps({"defaults": {"timeout_seconds": 5, "max_workers": 4},
+                        "sources": SOURCES}),
+            encoding="utf-8",
+        )
+        self.wall_file = tmpdir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        self.app = server.App(tmpdir / "radar.db", self.sources_file, self.wall_file)
+        self.server = server.build_server("127.0.0.1", 0, self.app)
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self._log_patch = mock.patch.object(server.Handler, "log_message", lambda *a, **k: None)
+        self._log_patch.start()
+        with mock.patch.object(server.crawler, "crawl_all", _ok_crawl_all):
+            status, _body, _headers = self._raw("/api/sync", method="POST", payload={})
+        self.assertEqual(status, 200)
+
+    def tearDown(self):
+        self._log_patch.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        with self.app.lock:
+            self.app.conn.close()
+        self.tmp.cleanup()
+
+    def _raw(self, path, method="GET", payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+
+    def get_json(self, path):
+        status, body, _ = self._raw(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_summer_ai_ml_preset_returns_matching_jobs(self):
+        data = self.get_json("/api/jobs?job_type=intern_summer&direction=ai_ml")
+        self.assertGreater(data["count"], 0)
+        for job in data["jobs"]:
+            self.assertEqual(job["job_type"], "intern_summer")
+            self.assertEqual(job["direction"], "ai_ml")
+
+    def test_fresh_swe_preset_returns_only_recent_backend_jobs(self):
+        data = self.get_json("/api/jobs?direction=backend&fresh_days=7")
+        self.assertGreater(data["count"], 0)
+        for job in data["jobs"]:
+            self.assertEqual(job["direction"], "backend")
+            self.assertIsNotNone(job["fresh_days"])
+            self.assertLessEqual(job["fresh_days"], 7)
+
+    def test_preset_combination_with_no_match_returns_empty_ok(self):
+        data = self.get_json("/api/jobs?job_type=newgrad&direction=frontend&region=China")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["count"], 0)
+        self.assertEqual(data["jobs"], [])
+
+
+# ---------------------------------------------------------------- 极端筛选边界
+
+class ExtremeFilterEdgeTests(unittest.TestCase):
+    """空结果 / 特殊字符 / 空库：接口必须稳定返回 ok，绝不 500，也绝不破坏库。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmpdir = Path(self.tmp.name)
+        self.sources_file = tmpdir / "sources.json"
+        self.sources_file.write_text(json.dumps({"sources": []}), encoding="utf-8")
+        self.wall_file = tmpdir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        self.app = server.App(tmpdir / "radar.db", self.sources_file, self.wall_file)
+        self.server = server.build_server("127.0.0.1", 0, self.app)
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self._log_patch = mock.patch.object(server.Handler, "log_message", lambda *a, **k: None)
+        self._log_patch.start()
+
+    def tearDown(self):
+        self._log_patch.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        with self.app.lock:
+            self.app.conn.close()
+        self.tmp.cleanup()
+
+    def request(self, path, method="GET", payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.read().decode("utf-8")
+
+    def get_json(self, path):
+        status, body = self.request(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def seed(self):
+        with self.app.lock:
+            db.upsert_jobs(self.app.conn, _fixture_jobs())
+
+    def test_empty_database_answers_every_read_endpoint(self):
+        self.assertEqual(self.get_json("/api/jobs")["count"], 0)
+        self.assertEqual(self.get_json("/api/jobs/hidden")["count"], 0)
+        self.assertEqual(self.get_json("/api/pipeline")["count"], 0)
+        self.assertEqual(self.get_json("/api/analytics/skills")["total_jobs"], 0)
+
+        status, body = self.request("/api/pipeline/export.csv")
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith("\ufeff"))
+
+        backup = json.loads(self.request("/api/pipeline/backup.json")[1])
+        self.assertEqual(backup["items"], [])
+        status, body = self.request("/api/pipeline/restore", method="POST", payload=backup)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["restored"], 0)
+
+    def test_special_character_keywords_never_break_querying(self):
+        self.seed()
+        total = self.get_json("/api/jobs")["count"]
+        self.assertGreater(total, 0)
+        for keyword in ("%", "_", "\\", "'", "\"", "%' OR '1'='1", "'; DROP TABLE jobs;--",
+                        "🔥", "实习", "　", "x" * 300, "a\nb"):
+            data = self.get_json("/api/jobs?q=" + urllib.parse.quote(keyword))
+            self.assertTrue(data["ok"], keyword)
+            self.assertLessEqual(data["count"], total, keyword)
+        self.assertEqual(self.get_json("/api/jobs")["count"], total, "库内容不应被污染")
+
+    def test_wildcards_are_escaped_not_expanded(self):
+        self.seed()
+        self.assertEqual(self.get_json("/api/jobs?q=%25")["count"], 0)
+        self.assertEqual(self.get_json("/api/jobs?q=_")["count"], 0)
+
+    def test_whitespace_only_keyword_is_ignored(self):
+        self.seed()
+        total = self.get_json("/api/jobs")["count"]
+        self.assertEqual(self.get_json("/api/jobs?q=%20%20%20")["count"], total)
+
+    def test_impossible_filter_combination_returns_empty_ok(self):
+        self.seed()
+        data = self.get_json(
+            "/api/jobs?job_type=newgrad&direction=research&region=China&since_days=1"
+            "&fresh_days=1&hidden=only"
+        )
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["count"], 0)
+        self.assertEqual(data["jobs"], [])
+
+    def test_out_of_range_pagination_is_clamped(self):
+        self.seed()
+        total = self.get_json("/api/jobs")["count"]
+        self.assertEqual(self.get_json("/api/jobs?limit=0")["count"], 1)
+        self.assertEqual(self.get_json("/api/jobs?limit=99999&offset=0")["count"], total)
+        self.assertEqual(self.get_json("/api/jobs?offset=99999")["count"], 0)
+        status, body = self.request("/api/jobs?limit=abc&offset=xyz")
+        self.assertEqual(status, 200, body)
+
+
+# ---------------------------------------------------------------- 文档与 README 封面
+
+class DocsAndReadmeContractTests(unittest.TestCase):
+    def setUp(self):
+        self.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.audit_path = ROOT / "docs" / "COMPETITIVE_AUDIT.md"
+        self.audit = self.audit_path.read_text(encoding="utf-8")
+
+    def test_competitive_audit_exists_and_covers_competitors(self):
+        self.assertTrue(self.audit_path.is_file())
+        for needle in ("SimplifyJobs", "Levels.fyi", "Notion"):
+            self.assertIn(needle, self.audit)
+
+    def test_audit_documents_real_pain_points(self):
+        for needle in ("筛选条件", "复盘", "换设备", "痛点"):
+            self.assertIn(needle, self.audit)
+
+    def test_audit_documents_both_landed_fixes_and_boundaries(self):
+        for needle in ("快捷视图", "CSV", "JSON", "localStorage", "刻意不做"):
+            self.assertIn(needle, self.audit)
+
+    def test_readme_shows_public_url_at_the_top(self):
+        url = "https://2687386380-afk.github.io/intern-radar/"
+        self.assertIn(url, self.readme)
+        self.assertLess(self.readme.index(url), self.readme.index("## 竞品差异对比"))
+
+    def test_readme_has_competitor_comparison_table(self):
+        start = self.readme.index("## 竞品差异对比")
+        section = self.readme[start:start + 4000]
+        for needle in ("SimplifyJobs", "Levels.fyi", "Notion", "| 维度 |"):
+            self.assertIn(needle, section)
+
+    def test_readme_two_step_local_run_and_feedback(self):
+        self.assertIn("2 步本地运行", self.readme)
+        self.assertIn("python.exe server.py", self.readme)
+        self.assertIn("http://127.0.0.1:8097", self.readme)
+        self.assertIn("https://github.com/2687386380-afk/intern-radar/issues", self.readme)
+        self.assertIn("2687386380@qq.com", self.readme)
+
+    def test_readme_documents_new_endpoints(self):
+        for needle in ("/api/pipeline/export.csv", "/api/pipeline/backup.json",
+                       "/api/pipeline/restore"):
+            self.assertIn(needle, self.readme)
 
 
 if __name__ == "__main__":

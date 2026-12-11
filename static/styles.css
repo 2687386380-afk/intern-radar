@@ -260,6 +260,46 @@ body::before {
   font-size: 18px;
 }
 
+/* ------------------------------------------------------------ 快捷视图（Saved Filter Presets） */
+
+.presets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.presets-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.presets { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+.preset { display: inline-flex; align-items: stretch; }
+
+.preset-custom .chip { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+
+.preset-remove {
+  padding: 0 10px;
+  border: 3px solid var(--line);
+  border-left: 0;
+  border-radius: 0 999px 999px 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.preset-remove:hover { background: var(--coral); color: #ffffff; }
+.preset-remove:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+
+.head-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
 /* ------------------------------------------------------------ 筛选条 */
 
 .filters, .add-source {
@@ -849,6 +889,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
   .filters, .add-source { padding: 12px; gap: 10px; }
   .chips { gap: 8px; }
   .chip { flex: 1 1 100%; text-align: center; }
+  .presets, .presets-bar { width: 100%; }
+  .preset { flex: 1 1 100%; }
+  .preset .chip { flex: 1 1 auto; }
+  .preset-remove { flex: 0 0 auto; }
+  .head-actions { width: 100%; }
+  .head-actions .btn { flex: 1 1 45%; }
   .chips-hint { flex: 1 1 100%; }
   .card { padding: 12px; }
   .card-head { flex-wrap: wrap; }

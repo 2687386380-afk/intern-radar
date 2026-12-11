@@ -32,6 +32,8 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_REFRESH_HOURS = 6.0
 
 MAX_BODY_BYTES = 64 * 1024
+MAX_RESTORE_BYTES = 2 * 1024 * 1024  # 备份恢复要能吃下整份看板 JSON
+CSV_BOM = b"\xef\xbb\xbf"
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ALLOWED_GITHUB_HOSTS = ("raw.githubusercontent.com", "github.com")
 STATIC_EXTENSIONS = {".html", ".css", ".js", ".json", ".svg", ".ico", ".txt"}
@@ -378,14 +380,14 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status, message):
         self._json(status, {"ok": False, "error": message})
 
-    def _read_json(self) -> dict:
+    def _read_json(self, max_bytes: int = MAX_BODY_BYTES) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ApiError(HTTPStatus.BAD_REQUEST, "Content-Length 非法")
         if length <= 0:
             return {}
-        if length > MAX_BODY_BYTES:
+        if length > max_bytes:
             raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "请求体过大")
         raw = self.rfile.read(length)
         try:
@@ -497,10 +499,30 @@ class Handler(BaseHTTPRequestHandler):
                     HTTPStatus.OK, text.encode("utf-8"), "text/markdown; charset=utf-8",
                     {"Content-Disposition": 'attachment; filename="intern-radar-pipeline.md"'},
                 )
+            if path == "/api/pipeline/export.csv":
+                with app.lock:
+                    text = db.export_csv(app.conn)
+                return self._send(
+                    HTTPStatus.OK, CSV_BOM + text.encode("utf-8"), "text/csv; charset=utf-8",
+                    {"Content-Disposition": 'attachment; filename="intern-radar-pipeline.csv"'},
+                )
+            if path == "/api/pipeline/backup.json":
+                with app.lock:
+                    payload = db.export_backup(app.conn)
+                body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+                return self._send(
+                    HTTPStatus.OK, body, "application/json; charset=utf-8",
+                    {
+                        "Content-Disposition":
+                            'attachment; filename="intern-radar-pipeline-backup.json"',
+                    },
+                )
             raise ApiError(HTTPStatus.NOT_FOUND, "未知接口: %s" % path)
 
         if method == "POST":
-            payload = self._read_json()
+            payload = self._read_json(
+                MAX_RESTORE_BYTES if path == "/api/pipeline/restore" else MAX_BODY_BYTES
+            )
             if path == "/api/sync":
                 source_id = _clean_field(payload.get("source_id") or "", 80) or None
                 return self._json(HTTPStatus.OK, {"ok": True, "summary": app.run_sync(source_id)})
@@ -508,6 +530,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HTTPStatus.CREATED, {"ok": True, "source": app.add_source(payload)})
             if path == "/api/pipeline":
                 return self._json(HTTPStatus.OK, {"ok": True, "item": self._save_pipeline(payload)})
+            if path == "/api/pipeline/restore":
+                try:
+                    with app.lock:
+                        result = db.import_backup(app.conn, payload)
+                except ValueError as exc:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, str(exc))
+                return self._json(HTTPStatus.OK, dict(ok=True, **result))
             if path == "/api/jobs/manual":
                 return self._json(HTTPStatus.CREATED, {"ok": True, "job": self._manual_job(payload)})
             if path == "/api/jobs/hide":

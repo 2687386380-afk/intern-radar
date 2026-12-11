@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 import sqlite3
@@ -318,6 +320,14 @@ def _positive_int(value) -> int:
         return 0
 
 
+def _bounded_int(value, default: int) -> int:
+    """分页参数可能被前端传成 "abc" / "1.5"：非法值退回默认值，不能让查询整体 500。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def query_jobs(conn: sqlite3.Connection, filters: dict) -> list[dict]:
     where = ["1=1"]
     params: list = []
@@ -360,8 +370,8 @@ def query_jobs(conn: sqlite3.Connection, filters: dict) -> list[dict]:
         where.append("uid IN (SELECT job_uid FROM hidden_jobs)")
     elif hidden != "all":
         where.append("uid NOT IN (SELECT job_uid FROM hidden_jobs)")
-    limit = min(max(int(filters.get("limit") or 200), 1), 1000)
-    offset = max(int(filters.get("offset") or 0), 0)
+    limit = min(max(_bounded_int(filters.get("limit"), 200), 1), 1000)
+    offset = max(_bounded_int(filters.get("offset"), 0), 0)
     sql = (
         "SELECT %s FROM jobs WHERE %s "
         "ORDER BY (posted_at IS NULL) ASC, posted_at DESC, synced_at DESC, uid ASC "
@@ -588,6 +598,159 @@ def export_markdown(conn: sqlite3.Connection) -> str:
         lines.append("| - | - | - | - | - | - | - | - | - |")
     lines.append("")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- CSV 导出
+
+# Excel / Numbers / Notion 会把下面这些开头字符当公式执行，导出前必须中和
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+CSV_COLUMNS = (
+    ("company", "公司"),
+    ("title", "岗位"),
+    ("location", "地点"),
+    ("status_label", "状态"),
+    ("applied_date", "投递日期"),
+    ("referral_code", "内推码"),
+    ("next_interview", "下次面试"),
+    ("notes", "备注"),
+    ("url", "申请链接"),
+    ("updated_at", "更新时间"),
+)
+
+
+def csv_cell(value) -> str:
+    """CSV 单元格安全化：换行归一，公式触发符前置单引号（Excel 会当作纯文本）。"""
+    text = "" if value is None else str(value)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = text.lstrip()
+    if stripped and stripped[0] in CSV_FORMULA_PREFIXES:
+        text = "'" + text
+    return text
+
+
+def export_csv(conn: sqlite3.Connection) -> str:
+    """投递看板 CSV（不含 BOM，BOM 由 HTTP 层加，避免 Excel 中文乱码）。"""
+    items = list_pipeline(conn)
+    order = {status: index for index, status in enumerate(PIPELINE_STATUSES)}
+    items.sort(key=lambda item: (order.get(item["status"], 99), item.get("company", "")))
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow([label for _key, label in CSV_COLUMNS])
+    for item in items:
+        writer.writerow([csv_cell(item.get(key)) for key, _label in CSV_COLUMNS])
+    return buffer.getvalue()
+
+
+# ---------------------------------------------------------------- 备份 / 恢复
+
+BACKUP_VERSION = 1
+BACKUP_FIELD_LIMITS = {
+    "applied_date": 40,
+    "referral_code": 80,
+    "notes": 2000,
+    "next_interview": 40,
+}
+MAX_BACKUP_ITEMS = 5000
+MAX_BACKUP_UID = 120
+BACKUP_JOB_FIELDS = (
+    "company", "title", "location", "url", "job_type", "direction", "region",
+    "source_label", "is_manual",
+)
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def export_backup(conn: sqlite3.Connection) -> dict:
+    """投递看板 JSON 备份：带岗位展示字段，静态快照模式没有该岗位时也能还原卡片。"""
+    items = []
+    for item in list_pipeline(conn):
+        record = {
+            key: item.get(key, "")
+            for key in (
+                "job_uid", "status", "applied_date", "referral_code", "notes",
+                "next_interview", "updated_at",
+            )
+        }
+        record["job"] = {field: item.get(field) for field in BACKUP_JOB_FIELDS}
+        items.append(record)
+    return {"version": BACKUP_VERSION, "exported_at": utcnow_iso(), "items": items}
+
+
+def _clean_backup_text(value, limit: int, where: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("%s 必须是字符串" % where)
+    if len(value) > limit:
+        raise ValueError("%s 超过 %d 字符" % (where, limit))
+    return _CONTROL_CHARS.sub("", value).strip()
+
+
+def validate_backup(payload) -> list[dict]:
+    """严格校验备份文件结构；任何一处不合规都整体拒绝，绝不半途写库。"""
+    if not isinstance(payload, dict):
+        raise ValueError("备份内容必须是 JSON 对象")
+    if payload.get("version") != BACKUP_VERSION:
+        raise ValueError(
+            "不支持的备份版本: %r（仅支持 %d）" % (payload.get("version"), BACKUP_VERSION)
+        )
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise ValueError("备份内容缺少 items 数组")
+    if len(items) > MAX_BACKUP_ITEMS:
+        raise ValueError("备份条目过多（上限 %d）" % MAX_BACKUP_ITEMS)
+
+    records: list[dict] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        where = "items[%d]" % index
+        if not isinstance(item, dict):
+            raise ValueError("%s 必须是对象" % where)
+        uid = item.get("job_uid")
+        if not isinstance(uid, str) or not uid.strip():
+            raise ValueError("%s.job_uid 缺失" % where)
+        uid = uid.strip()
+        if len(uid) > MAX_BACKUP_UID:
+            raise ValueError("%s.job_uid 超过 %d 字符" % (where, MAX_BACKUP_UID))
+        if uid in seen:
+            raise ValueError("%s.job_uid 重复: %s" % (where, uid))
+        seen.add(uid)
+
+        status = item.get("status")
+        if not isinstance(status, str) or status not in PIPELINE_STATUSES:
+            raise ValueError("%s.status 非法: %r" % (where, status))
+
+        record = {"job_uid": uid, "status": status}
+        for field, limit in BACKUP_FIELD_LIMITS.items():
+            record[field] = _clean_backup_text(
+                item.get(field), limit, "%s.%s" % (where, field)
+            )
+        records.append(record)
+    return records
+
+
+def import_backup(conn: sqlite3.Connection, payload) -> dict:
+    """把备份写回看板（同 job_uid 覆盖）。本机库没有的岗位会跳过并在结果里列出。"""
+    records = validate_backup(payload)
+    now = utcnow_iso()
+    skipped: list[str] = []
+    for record in records:
+        if get_job(conn, record["job_uid"]) is None:
+            skipped.append(record["job_uid"])
+            continue
+        conn.execute(
+            "INSERT INTO pipeline (job_uid, status, applied_date, referral_code, notes, "
+            "next_interview, updated_at) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(job_uid) DO UPDATE SET status=excluded.status, "
+            "applied_date=excluded.applied_date, referral_code=excluded.referral_code, "
+            "notes=excluded.notes, next_interview=excluded.next_interview, "
+            "updated_at=excluded.updated_at",
+            (
+                record["job_uid"], record["status"], record["applied_date"],
+                record["referral_code"], record["notes"], record["next_interview"], now,
+            ),
+        )
+    conn.commit()
+    return {"restored": len(records) - len(skipped), "skipped": skipped}
 
 
 # ---------------------------------------------------------------- 同步日志
