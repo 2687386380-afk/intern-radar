@@ -1,0 +1,56 @@
+# Intern & NewGrad Radar
+
+> CS / AI 实习与校招岗位聚合雷达的机器可读入口：真实公开岗位快照 JSON + 技能需求统计。零 API Key、零登录、零私人数据。
+
+Base URL: https://2687386380-afk.github.io/intern-radar/
+
+本文件由 `scripts/export_snapshot.py` 在每次导出快照时自动生成，内容全部来自公开数据源（Greenhouse / Lever 公开 API 与 GitHub 开源社区榜单），不含任何私人投递记录、屏蔽记录或内推码；快照每 12 小时由 GitHub Actions 重新抓取。
+
+### 快照字段 Schema（`data/snapshot.json`）
+
+- `generated_at`（string）：快照生成时间，UTC ISO8601
+- `mode`（string）：固定为 `static-snapshot`
+- `total_jobs`（integer）：真实岗位总数，等于 `jobs` 数组长度
+- `jobs`（array）：岗位数组，单条字段见下
+- `skills`（object）：技能需求统计，含 `total_jobs` / `skills` / `directions`
+- `sources`（array）：每个公开数据源配置与本次同步结果
+- `direct_wall`（object）：国内官方校招直达入口，仅官方站点链接
+- `meta`（object）：筛选项 facets、标签字典与同步状态
+
+单条岗位（`jobs[]`）字段：
+
+- `uid`（string）：稳定去重主键
+- `company` / `title` / `location`（string）：源站返回的真实公司 / 岗位 / 地点
+- `url`（string）：官方申请链接，恒为 https
+- `job_type`（string）：`intern_summer` 寒暑假实习；`intern_daily` 日常实习 / Co-op；`newgrad` 校招 / New Grad
+- `direction`（string，主方向）：`research` Research；`ai_ml` AI / ML；`data_quant` Data / Quant；`systems` Systems / Infra；`backend` Backend；`frontend` Frontend
+- `region`（string）：US / China / Global/Remote
+- `tags`（array of string）：标签，如 `FAANG+`、`AI / ML`
+- `posted_at` / `deadline`（string 或 null）：源站发布时间 / 申请截止时间，UTC
+- `first_seen_at`（string 或 null）：本库首次入库时间，重复同步不覆盖
+- `fresh_days`（integer 或 null）/ `fresh_basis`（`posted` / `first_seen` / 空）/ `is_new`（boolean）：新鲜度，只依据真实时间戳
+- `skills`（array of string）：该岗位命中的技能 key，与 `skills.skills[].key` 对应
+- `source_id` / `source_type` / `source_label` / `synced_at` / `age_raw` / `is_manual`：数据来源与同步元信息
+
+### 当前快照统计
+
+- 生成时间：2026-12-11T09:16:10Z（UTC）
+- 真实岗位总数：1548
+
+#### Top 10 高频技能（按命中岗位数降序）
+
+1. Backend（`backend`）：653 个岗位 · 占比 42.18%
+2. Data / SQL（`data_sql`）：353 个岗位 · 占比 22.80%
+3. ML / LLM（`ml_llm`）：334 个岗位 · 占比 21.58%
+4. Systems / Infra（`systems_infra`）：300 个岗位 · 占比 19.38%
+5. Research / PhD（`research`）：249 个岗位 · 占比 16.09%
+6. Frontend（`frontend`）：60 个岗位 · 占比 3.88%
+7. C++（`cpp`）：9 个岗位 · 占比 0.58%
+8. Java（`java`）：3 个岗位 · 占比 0.19%
+9. CUDA / GPU（`cuda_gpu`）：2 个岗位 · 占比 0.13%
+10. Distributed（`distributed`）：1 个岗位 · 占比 0.06%
+
+## 机器可读入口
+
+- [岗位快照 JSON](https://2687386380-afk.github.io/intern-radar/data/snapshot.json): 全部真实岗位 + 筛选项字典 + 技能需求统计（只读）
+- [Agent Skill 说明书 SKILL.md](https://raw.githubusercontent.com/2687386380-afk/intern-radar/main/skills/intern-radar/SKILL.md): 任何 Coding Agent 零配置调用本数据的完整步骤与边界

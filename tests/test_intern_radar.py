@@ -2378,5 +2378,269 @@ class DocsAndReadmeContractTests(unittest.TestCase):
             self.assertIn(needle, self.readme)
 
 
+# ---------------------------------------------------------------- Agent-Native 双栖入口
+
+SKILL_PATH = ROOT / "skills" / "intern-radar" / "SKILL.md"
+LLMS_PATH = ROOT / "static" / "llms.txt"
+SNAPSHOT_PATH = ROOT / "static" / "data" / "snapshot.json"
+SNAPSHOT_URL = "https://2687386380-afk.github.io/intern-radar/data/snapshot.json"
+SKILL_RAW_URL = (
+    "https://raw.githubusercontent.com/2687386380-afk/intern-radar/main/"
+    "skills/intern-radar/SKILL.md"
+)
+PRIVATE_TOKENS = ("referral_code", "applied_date", "next_interview", "notes",
+                  "status", "pipeline", "hidden_jobs")
+
+
+def parse_frontmatter(text: str) -> tuple[dict, str]:
+    """无 PyYAML：只解析扁平 `key: value` 的 frontmatter，返回 (字段字典, 正文)。"""
+    match = re.match(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n(.*)\Z", text, re.S)
+    if not match:
+        raise AssertionError("SKILL.md 必须以 YAML frontmatter 开头")
+    fields = {}
+    for line in match.group(1).splitlines():
+        if not line.strip():
+            continue
+        key, sep, value = line.partition(":")
+        if not sep:
+            raise AssertionError("frontmatter 只允许扁平 key: value，实际为 %r" % line)
+        fields[key.strip()] = value.strip()
+    return fields, match.group(2)
+
+
+class AgentSkillContractTests(unittest.TestCase):
+    """skills/intern-radar/SKILL.md：Agent Skills 开放标准 frontmatter + 零配置调用契约。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = SKILL_PATH.read_text(encoding="utf-8")
+        cls.fields, cls.body = parse_frontmatter(cls.text)
+
+    def test_skill_lives_in_a_directory_named_after_it(self):
+        self.assertTrue(SKILL_PATH.is_file())
+        self.assertEqual(SKILL_PATH.name, "SKILL.md")
+        self.assertEqual(SKILL_PATH.parent.name, "intern-radar")
+
+    def test_name_field_follows_the_spec(self):
+        name = self.fields["name"]
+        self.assertEqual(name, "intern-radar")
+        self.assertEqual(name, SKILL_PATH.parent.name)  # name 必须与目录同名
+        self.assertRegex(name, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+        self.assertLessEqual(len(name), 64)
+        self.assertNotIn("--", name)
+
+    def test_description_is_present_and_within_limit(self):
+        description = self.fields["description"]
+        self.assertTrue(description)
+        self.assertLessEqual(len(description), 1024)
+        lowered = description.lower()
+        self.assertIn("intern", lowered)
+        self.assertIn("use when", lowered)  # 必须写明何时启用
+
+    def test_frontmatter_only_uses_spec_fields(self):
+        allowed = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+        self.assertLessEqual(set(self.fields), allowed)
+        self.assertIn("name", self.fields)
+        self.assertIn("description", self.fields)
+
+    def test_body_points_at_the_zero_config_snapshot(self):
+        self.assertIn(SNAPSHOT_URL, self.body)
+        self.assertIn("API Key", self.body)  # 明确声明零 API Key
+        self.assertIn("urllib.request", self.body)  # 只用标准库即可拉取
+
+    def test_body_covers_region_direction_skill_and_freshness(self):
+        for needle in ("region", "direction", "job_type", "skills", "fresh_days", "7 天"):
+            self.assertIn(needle, self.body)
+
+    def test_body_keeps_honesty_and_privacy_boundaries(self):
+        self.assertIn("绝不编造", self.body)
+        self.assertIn("私人", self.body)
+        self.assertIn('job["url"]', self.body)
+
+    def test_body_stays_small_and_free_of_unsafe_dom_sinks(self):
+        self.assertLess(len(self.text.splitlines()), 500)
+        for forbidden in ("innerHTML", "outerHTML", "document.write", "<script"):
+            self.assertNotIn(forbidden, self.text)
+
+
+class LlmsTxtContractTests(unittest.TestCase):
+    """static/llms.txt：llmstxt.org 格式契约 + 与已发布快照一致 + 零私人数据。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = LLMS_PATH.read_text(encoding="utf-8")
+        cls.snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+
+    def test_document_follows_the_llmstxt_shape(self):
+        lines = [line for line in self.text.splitlines() if line.strip()]
+        self.assertTrue(lines[0].startswith("# "), "首行必须是 H1 站点名")
+        self.assertEqual(len(re.findall(r"(?m)^# ", self.text)), 1, "H1 只能有一个")
+        self.assertTrue(lines[1].startswith("> "), "H1 之后必须是 blockquote 摘要")
+        self.assertIn("Base URL: https://", self.text)
+        self.assertIn("## 机器可读入口", self.text)
+
+    def test_file_list_entries_are_absolute_markdown_links(self):
+        section = self.text.split("## 机器可读入口", 1)[1]
+        entries = [line for line in section.splitlines() if line.startswith("- ")]
+        self.assertGreaterEqual(len(entries), 2)
+        for entry in entries:
+            self.assertRegex(entry, r"^- \[[^\]]+\]\(https://[^)]+\)(: .+)?$")
+
+    def test_points_at_snapshot_and_skill(self):
+        self.assertIn(SNAPSHOT_URL, self.text)
+        self.assertIn(SKILL_RAW_URL, self.text)
+
+    def test_schema_documents_the_snapshot_fields(self):
+        for field in ("generated_at", "total_jobs", "jobs", "uid", "url", "job_type",
+                      "direction", "region", "fresh_days", "fresh_basis", "first_seen_at",
+                      "skills"):
+            self.assertIn("`%s`" % field, self.text)
+
+    def test_stats_match_the_published_snapshot(self):
+        self.assertIn(self.snapshot["generated_at"], self.text)
+        self.assertIn("真实岗位总数：%d" % self.snapshot["total_jobs"], self.text)
+        ranked = self.snapshot["skills"]["skills"][:export_snapshot.TOP_SKILLS]
+        positions = []
+        for skill in ranked:
+            line = "%s（`%s`）：%d 个岗位" % (skill["label"], skill["key"], skill["count"])
+            self.assertIn(line, self.text)
+            positions.append(self.text.index(line))
+        self.assertEqual(positions, sorted(positions), "Top 技能顺序必须与快照一致")
+
+    def test_contains_no_private_or_per_job_data(self):
+        lowered = self.text.lower()
+        for forbidden in PRIVATE_TOKENS:
+            self.assertNotIn(forbidden, lowered)
+        for job in self.snapshot["jobs"]:
+            self.assertNotIn(job["uid"], self.text)
+            self.assertNotIn(job["url"], self.text)
+
+    def test_stays_small_enough_to_drop_into_agent_context(self):
+        self.assertLess(len(self.text), 8192)
+
+
+class LlmsTxtExportTests(unittest.TestCase):
+    """scripts/export_snapshot.py：导出快照时同步原子生成 llms.txt（mock 数据源，全离线）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.sources_file = self.dir / "sources.json"
+        self.sources_file.write_text(
+            json.dumps({"defaults": {"timeout_seconds": 5, "max_workers": 4}, "sources": SOURCES}),
+            encoding="utf-8",
+        )
+        self.wall_file = self.dir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        self.out = self.dir / "static" / "data" / "snapshot.json"
+        self.llms = self.dir / "static" / "llms.txt"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_export(self, crawl_all=None, extra=()):
+        with mock.patch.object(server.crawler, "crawl_all", crawl_all or _ok_crawl_all), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return export_snapshot.main([
+                "--out", str(self.out),
+                "--sources", str(self.sources_file),
+                "--wall", str(self.wall_file),
+                *extra,
+            ])
+
+    def test_llms_txt_is_written_beside_the_snapshot(self):
+        self.assertEqual(self.run_export(), 0)
+        self.assertEqual(export_snapshot.llms_path_for(self.out), self.llms)
+        self.assertTrue(self.llms.is_file())
+        self.assertFalse(self.llms.with_name("llms.txt.tmp").exists(), "必须原子替换，不留临时文件")
+
+        snapshot = json.loads(self.out.read_text(encoding="utf-8"))
+        text = self.llms.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# "))
+        self.assertIn("> ", text)
+        self.assertIn(export_snapshot.SNAPSHOT_URL, text)
+        self.assertIn(export_snapshot.SKILL_URL, text)
+        self.assertIn("真实岗位总数：%d" % snapshot["total_jobs"], text)
+        self.assertIn(snapshot["generated_at"], text)
+
+    def test_llms_txt_lists_the_real_top_skills(self):
+        self.assertEqual(self.run_export(), 0)
+        snapshot = json.loads(self.out.read_text(encoding="utf-8"))
+        text = self.llms.read_text(encoding="utf-8")
+        ranked = snapshot["skills"]["skills"][:export_snapshot.TOP_SKILLS]
+        self.assertTrue(ranked)
+        for skill in ranked:
+            self.assertIn("`%s`）：%d 个岗位" % (skill["key"], skill["count"]), text)
+
+    def test_llms_txt_never_leaks_jobs_or_private_fields(self):
+        self.assertEqual(self.run_export(), 0)
+        snapshot = json.loads(self.out.read_text(encoding="utf-8"))
+        text = self.llms.read_text(encoding="utf-8")
+        lowered = text.lower()
+        for forbidden in PRIVATE_TOKENS:
+            self.assertNotIn(forbidden, lowered)
+        for job in snapshot["jobs"]:
+            self.assertNotIn(job["uid"], text)
+            self.assertNotIn(job["url"], text)
+            self.assertNotIn(job["company"], text)
+
+    def test_empty_crawl_keeps_existing_llms_txt(self):
+        self.assertEqual(self.run_export(), 0)
+        before = self.llms.read_text(encoding="utf-8")
+        self.assertEqual(self.run_export(crawl_all=_offline_crawl_all), 1)
+        self.assertEqual(self.llms.read_text(encoding="utf-8"), before)
+
+    def test_llms_out_override_is_respected(self):
+        target = self.dir / "elsewhere" / "llms.txt"
+        self.assertEqual(self.run_export(extra=("--llms-out", str(target))), 0)
+        self.assertTrue(target.is_file())
+        self.assertFalse(self.llms.exists())
+
+    def test_default_llms_path_matches_the_workflow_layout(self):
+        self.assertEqual(
+            export_snapshot.llms_path_for(export_snapshot.DEFAULT_OUT),
+            ROOT / "static" / "llms.txt",
+        )
+        self.assertEqual(
+            export_snapshot.llms_path_for(Path("tmp") / "snap.json"),
+            Path("tmp") / "llms.txt",
+        )
+
+
+class AgentDiscoveryContractTests(unittest.TestCase):
+    """index.html <head> 的 rel=alternate 契约 + 本地服务与工作流都会带上 llms.txt。"""
+
+    def setUp(self):
+        self.html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+    def test_head_declares_relative_markdown_alternate(self):
+        head = re.search(r"<head>(.*?)</head>", self.html, re.S).group(1)
+        self.assertIn(
+            '<link rel="alternate" type="text/markdown" href="./llms.txt">', head
+        )
+        self.assertIsNone(
+            re.search(r'rel="alternate"[^>]*href="(?:https?:)?//', head),
+            "alternate 链接必须保持相对路径，不引入外链",
+        )
+
+    def test_alternate_target_exists_and_is_servable(self):
+        self.assertTrue(LLMS_PATH.is_file())
+        self.assertIn(".txt", server.STATIC_EXTENSIONS)
+
+    def test_workflow_commits_llms_txt_with_the_snapshot(self):
+        workflow = (ROOT / ".github" / "workflows" / "update-intern-radar.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("git add static/data/snapshot.json static/llms.txt", workflow)
+
+    def test_readme_documents_the_agent_native_entry_points(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("AI Agent 直接调用", readme)
+        self.assertIn(SNAPSHOT_URL, readme)
+        self.assertIn("skills/intern-radar/SKILL.md", readme)
+        self.assertIn("llms.txt", readme)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

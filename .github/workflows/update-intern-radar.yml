@@ -32,12 +32,12 @@ jobs:
 
       - name: Commit updated snapshot
         run: |
-          if [ -z "$(git status --porcelain static/data/snapshot.json)" ]; then
+          if [ -z "$(git status --porcelain static/data/snapshot.json static/llms.txt)" ]; then
             echo "快照无变化，跳过提交"
             exit 0
           fi
           git config user.name "intern-radar-bot"
           git config user.email "intern-radar-bot@users.noreply.github.com"
-          git add static/data/snapshot.json
+          git add static/data/snapshot.json static/llms.txt
           git commit -m "chore: 更新岗位快照 $(date -u +%Y-%m-%dT%H:%MZ)"
           git push

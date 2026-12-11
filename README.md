@@ -6,7 +6,7 @@
 
 `纯 Python 标准库` · `纯静态零 CDN` · `零账号` · `投递数据只在本机`
 
-[![tests](https://img.shields.io/badge/tests-156%20passing-brightgreen)](https://github.com/2687386380-afk/intern-radar)
+[![tests](https://img.shields.io/badge/tests-181%20passing-brightgreen)](https://github.com/2687386380-afk/intern-radar)
 [![stdlib](https://img.shields.io/badge/python-stdlib%20only-2d5bff)](https://github.com/2687386380-afk/intern-radar)
 [![no CDN](https://img.shields.io/badge/CDN-none-ff4d5e)](https://github.com/2687386380-afk/intern-radar)
 [![theme](https://img.shields.io/badge/theme-light%20%2F%20dark-ffe600)](https://github.com/2687386380-afk/intern-radar)
@@ -178,6 +178,35 @@ https://<你的用户名>.github.io/<仓库名>/
 
 ---
 
+## AI Agent 直接调用（`SKILL.md` & `llms.txt`）
+
+除了给人看的网页，整站同时是**机器可读**的：任何 Coding Agent 都能零配置直接调用公开岗位数据，
+不需要 API Key、不需要账号、不需要克隆仓库。
+
+| 入口 | 地址 | 用途 |
+| --- | --- | --- |
+| 岗位快照 JSON | `https://2687386380-afk.github.io/intern-radar/data/snapshot.json` | 全部真实岗位 + 筛选项字典 + 技能需求统计（只读） |
+| `llms.txt` | `https://2687386380-afk.github.io/intern-radar/llms.txt` | 按 [llmstxt.org](https://llmstxt.org/) 规范生成的机器可读索引：站点简介、快照字段 Schema、当前真实岗位总数与 Top 10 高频技能 |
+| `SKILL.md` | [`skills/intern-radar/SKILL.md`](skills/intern-radar/SKILL.md)（[raw](https://raw.githubusercontent.com/2687386380-afk/intern-radar/main/skills/intern-radar/SKILL.md)） | 遵循 [Agent Skills 开放标准](https://github.com/agentskills/agentskills) 的技能说明书：任何 Agent 照着做就能按地区 / 方向 / 岗位类型 / 技能 / 7 天新鲜度筛岗位，并对比 JD 高频技能缺口 |
+
+一条命令即可拿到全量真实岗位：
+
+```bash
+curl -sL "https://2687386380-afk.github.io/intern-radar/data/snapshot.json" -o snapshot.json
+```
+
+约定：
+
+- `static/llms.txt` **不是手写的**：每次 `python scripts/export_snapshot.py` 导出快照时都会**原子同步生成**，
+  其中的岗位总数与 Top 10 技能统计永远和同目录的 `data/snapshot.json` 保持一致。
+- `static/index.html` 的 `<head>` 内声明了 `<link rel="alternate" type="text/markdown" href="./llms.txt">`，
+  Agent 与浏览器插件可据此自动发现机器可读版本（相对路径，不破坏「零外链」约束）。
+- `skills/intern-radar/SKILL.md` 可以整目录拷进任何支持 Agent Skills 的客户端（目录名必须保持 `intern-radar`），
+  也可以只把里面的拉取 / 筛选片段贴给 Agent；`llms.txt` 里同时给出了它的 raw 地址。
+- **隐私边界不变**：快照与 `llms.txt` 只来自公开数据源，不含任何投递记录、屏蔽记录、内推码或备注。
+
+---
+
 ## 数据源清单
 
 ### 1. Greenhouse 公开 Board API（实时）
@@ -265,10 +294,12 @@ intern-radar/
 ├── docs/
 │   └── COMPETITIVE_AUDIT.md   # 竞品对标 + 痛点审计 + 落地修复边界
 ├── scripts/
-│   └── export_snapshot.py   # 导出静态托管用的公开快照（GitHub Actions 调用）
+│   └── export_snapshot.py   # 导出静态托管用的公开快照 + llms.txt（GitHub Actions 调用）
+├── skills/
+│   └── intern-radar/SKILL.md   # Agent Skills 标准技能说明书（零配置调用公开快照）
 ├── .github/workflows/
 │   └── update-intern-radar.yml   # 每 12 小时自动重抓并提交快照
-├── static/            # 纯静态前端（index.html / styles.css / app.js / data/snapshot.json）
+├── static/            # 纯静态前端（index.html / styles.css / app.js / llms.txt / data/snapshot.json）
 ├── tests/             # 离线自动化测试
 └── data/radar.db      # 运行后自动生成的本地数据库
 ```
