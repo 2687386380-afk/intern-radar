@@ -538,7 +538,7 @@ class HttpApiTests(unittest.TestCase):
         for path, needle in (
             ("/", "Intern &amp; NewGrad Radar"),
             ("/static/app.js", "safeUrl"),
-            ("/static/styles.css", "--blue"),
+            ("/static/styles.css", "--teal"),
         ):
             status, body, headers = self.request(path)
             self.assertEqual(status, 200, path)
@@ -1557,24 +1557,23 @@ class FaviconTests(unittest.TestCase):
         self.assertIn("xmlns='http://www.w3.org/2000/svg'", svg)
         self.assertIn("viewBox=", svg)
 
-    def test_favicon_is_mint_rounded_base_with_black_stroke(self):
+    def test_favicon_is_deep_teal_rounded_base(self):
         svg = self.favicon_svg()
         rect = re.search(r"<rect\b[^>]*>", svg)
         self.assertIsNotNone(rect, "缺少圆角底")
-        self.assertIn("#00D2A0", rect.group(0))
+        self.assertIn("#0F6E56", rect.group(0))
         self.assertIn("rx=", rect.group(0))
-        self.assertIn("#000000", rect.group(0))
-        self.assertIn("stroke-width='2'", rect.group(0))
+        self.assertNotIn("#000000", rect.group(0), "底板不再描黑边")
 
-    def test_favicon_has_sprint_arrow_and_lemon_stars(self):
+    def test_favicon_has_polyline_arrow_and_single_emerald_dot(self):
         svg = self.favicon_svg()
         paths = re.findall(r"<path\b[^>]*>", svg)
-        self.assertGreaterEqual(len(paths), 2)
-        self.assertIn("#FFE600", svg)
-        self.assertEqual(svg.count("#FFE600"), 2, "两枚柠檬黄星点")
         arrow = [p for p in paths if "#FFFFFF" in p]
-        self.assertEqual(len(arrow), 1, "一支向上冲刺的箭头")
-        self.assertIn("stroke-width='2'", arrow[0])
+        self.assertEqual(len(arrow), 1, "一支纯白折线上升箭头")
+        self.assertIn("fill='none'", arrow[0])
+        self.assertIn("stroke-width=", arrow[0])
+        self.assertEqual(svg.count("#34D399"), 1, "仅 1 枚浅翠点缀")
+        self.assertNotIn("#FFE600", svg, "旧波普柠檬黄已移除")
 
 
 class DarkModeContractTests(unittest.TestCase):

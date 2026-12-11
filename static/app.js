@@ -925,10 +925,15 @@
 
   function jobCard(job) {
     var card = el("article", "card");
+    var status = state.pipelineUids[job.uid];
 
     var head = el("div", "card-head");
     head.appendChild(el("span", "company", job.company));
     var badges = el("span", "card-badges");
+    if (status) {
+      card.className += " card-status-" + status;
+      badges.appendChild(el("span", "badge badge-status", statusLabel(status)));
+    }
     var fresh = freshnessBadge(job);
     if (fresh) { badges.appendChild(fresh); }
     badges.appendChild(el(
@@ -1289,7 +1294,7 @@
     return api("/api/pipeline").then(function (data) {
       state.pipeline = data.items || [];
       state.pipelineUids = {};
-      state.pipeline.forEach(function (item) { state.pipelineUids[item.job_uid] = true; });
+      state.pipeline.forEach(function (item) { state.pipelineUids[item.job_uid] = item.status; });
       renderBoard();
       renderJobs();
     }).catch(function (err) {
@@ -1493,7 +1498,7 @@
     var height = padY * 2 + stages.length * bandH;
 
     function bandWidth(reach) {
-      return Math.max(36, Math.round(maxW * reach / tracked));
+      return Math.max(96, Math.round(maxW * reach / tracked));
     }
 
     var svg = svgNode("svg", {

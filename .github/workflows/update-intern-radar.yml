@@ -6,16 +6,6 @@ on:
   schedule:
     - cron: "0 */12 * * *"
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/export_snapshot.py"
-      - "crawler.py"
-      - "db.py"
-      - "server.py"
-      - "sources.json"
-      - "direct_wall.json"
-      - ".github/workflows/update-intern-radar.yml"
 
 permissions:
   contents: write
