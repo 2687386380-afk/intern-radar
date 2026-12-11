@@ -1,0 +1,53 @@
+name: Update Intern Radar Snapshot
+
+# 零成本公网自动更新：每 12 小时重新抓取全部公开源，把结果提交回仓库，
+# GitHub Pages 随即重新发布 static/data/snapshot.json（前端自动进入静态快照模式）。
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/export_snapshot.py"
+      - "crawler.py"
+      - "db.py"
+      - "server.py"
+      - "sources.json"
+      - "direct_wall.json"
+      - ".github/workflows/update-intern-radar.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: intern-radar-snapshot
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Export snapshot
+        run: python scripts/export_snapshot.py --out static/data/snapshot.json
+
+      - name: Commit updated snapshot
+        run: |
+          if [ -z "$(git status --porcelain static/data/snapshot.json)" ]; then
+            echo "快照无变化，跳过提交"
+            exit 0
+          fi
+          git config user.name "intern-radar-bot"
+          git config user.email "intern-radar-bot@users.noreply.github.com"
+          git add static/data/snapshot.json
+          git commit -m "chore: 更新岗位快照 $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push

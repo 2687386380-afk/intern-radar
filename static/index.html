@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Intern &amp; NewGrad Radar · CS/AI 实习与校招雷达</title>
+  <!-- 专属波普图标：薄荷青圆角底 + 2px 粗黑描边 + 向上冲刺箭头 + 柠檬黄星点（内联 data URI，零外部请求） -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='7' fill='%2300D2A0' stroke='%23000000' stroke-width='2'/%3E%3Cpath d='M23 9V19l-3.5-3.5-7 7-3-3 7-7L13 9z' fill='%23FFFFFF' stroke='%23000000' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M8 5l1 3 3 1-3 1-1 3-1-3-3-1 3-1z' fill='%23FFE600' stroke='%23000000' stroke-width='1' stroke-linejoin='round'/%3E%3Cpath d='M25 19l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z' fill='%23FFE600' stroke='%23000000' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <p class="brand-kicker">CS / AI · INTERN &amp; NEW GRAD</p>
+      <h1 class="brand-title">Intern &amp; NewGrad Radar</h1>
+      <p class="brand-sub">寒暑假实习 · 日常实习 / Co-op · 校招 New Grad 一站式聚合</p>
+      <p class="snapshot-note" id="snapshot-note" hidden></p>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-coral" id="btn-refresh">立即全源刷新</button>
+      <button type="button" class="btn btn-mint" id="btn-manual">+ 手动添加岗位</button>
+      <button type="button" class="btn btn-ghost btn-small" id="btn-help" aria-haspopup="dialog">? 说明 &amp; 反馈</button>
+      <button type="button" class="btn btn-ghost" id="btn-theme" aria-label="切换主题">深色</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button type="button" class="tab is-active" data-view="radar">岗位雷达</button>
+    <button type="button" class="tab" data-view="skills">技能缺口雷达</button>
+    <button type="button" class="tab" data-view="pipeline">投递看板</button>
+    <button type="button" class="tab" data-view="wall">国内校招直达</button>
+    <button type="button" class="tab" data-view="sources">数据源与同步</button>
+  </nav>
+
+  <p class="sync-banner" id="sync-banner" hidden></p>
+  <p class="sync-meta" id="sync-meta" hidden></p>
+
+  <main class="main">
+    <section class="view" id="view-radar">
+      <form class="filters" id="filters" autocomplete="off">
+        <label class="field field-wide">
+          <span class="field-label">关键词 <kbd class="kbd">/</kbd></span>
+          <input type="search" id="f-q" name="q" placeholder="岗位 / 公司 / 地点 / 标签">
+        </label>
+        <label class="field">
+          <span class="field-label">方向</span>
+          <select id="f-direction" name="direction"></select>
+        </label>
+        <label class="field">
+          <span class="field-label">岗位类型</span>
+          <select id="f-job_type" name="job_type"></select>
+        </label>
+        <label class="field">
+          <span class="field-label">地区</span>
+          <select id="f-region" name="region"></select>
+        </label>
+        <label class="field">
+          <span class="field-label">公司</span>
+          <select id="f-company" name="company"></select>
+        </label>
+        <label class="field">
+          <span class="field-label">发布时间</span>
+          <select id="f-since" name="since_days">
+            <option value="">全部时间</option>
+            <option value="1">24 小时内</option>
+            <option value="3">3 天内</option>
+            <option value="7">7 天内</option>
+            <option value="14">14 天内</option>
+            <option value="30">30 天内</option>
+          </select>
+        </label>
+        <div class="field field-actions">
+          <button type="submit" class="btn btn-blue">检索</button>
+          <button type="button" class="btn btn-ghost" id="btn-reset">重置</button>
+        </div>
+      </form>
+
+      <div class="chips" id="chips">
+        <button type="button" class="chip" data-fresh="7">仅看 7 天内新岗</button>
+        <button type="button" class="chip" data-fresh="30">仅看 30 天内新岗</button>
+        <button type="button" class="chip chip-ghost" id="btn-hidden">查看已隐藏岗位</button>
+        <span class="chips-hint">按 <kbd class="kbd">/</kbd> 聚焦搜索 · <kbd class="kbd">Esc</kbd> 关闭弹窗 / 清空搜索</span>
+      </div>
+
+      <div class="active-filters" id="active-filters" hidden></div>
+
+      <div class="result-bar">
+        <p class="result-count" id="result-count">加载中…</p>
+        <p class="skill-chip" id="skill-chip" hidden></p>
+        <p class="result-hint">数据来自公开招聘接口与社区榜单，点击「去官网投递」直达官方申请页。</p>
+      </div>
+
+      <div class="jobs" id="jobs"></div>
+      <p class="empty" id="jobs-empty" hidden></p>
+    </section>
+
+    <section class="view" id="view-skills" hidden>
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">技能缺口雷达</h2>
+          <p class="section-sub">全部基于本地 SQLite 里真实抓到的岗位标题 / 方向 / 标签统计。勾选你已掌握的技能，立即算出最值得优先补齐的 Top 3 缺口。</p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="btn-skills-clear">清空已选</button>
+      </div>
+
+      <div class="skills-summary" id="skills-summary"></div>
+
+      <h3 class="sub-title">Top 3 高回报技能缺口（点击直接筛出对应岗位）</h3>
+      <div class="gaps" id="skill-gaps"></div>
+
+      <h3 class="sub-title">市场真实需求分布（勾选 = 你已掌握）</h3>
+      <div class="skill-list" id="skill-list"></div>
+    </section>
+
+    <section class="view" id="view-pipeline" hidden>
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">个人投递看板</h2>
+          <p class="section-sub">本地 SQLite 持久化，可记录投递日期、内推码、备注与下次面试时间。</p>
+        </div>
+        <a class="btn btn-yellow" id="btn-export" href="/api/pipeline/export.md" download>导出 Markdown</a>
+      </div>
+      <div class="funnel-wrap">
+        <h3 class="sub-title funnel-title">投递漏斗</h3>
+        <div class="funnel" id="funnel"></div>
+        <p class="section-sub" id="funnel-note"></p>
+      </div>
+      <div class="board" id="board"></div>
+    </section>
+
+    <section class="view" id="view-wall" hidden>
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">国内大厂 / AI / 量化 校招直达墙</h2>
+          <p class="section-sub">全部为官方站点入口，不绕过任何登录墙；链接均已实测可访问。</p>
+        </div>
+      </div>
+      <div id="wall"></div>
+    </section>
+
+    <section class="view" id="view-sources" hidden>
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">数据源与同步</h2>
+          <p class="section-sub">Greenhouse / Lever 公开 API 与 GitHub 社区榜单；单源失败不影响其他源。</p>
+        </div>
+        <button type="button" class="btn btn-coral" id="btn-refresh-2">立即全源刷新</button>
+      </div>
+
+      <form class="add-source" id="add-source-form" autocomplete="off">
+        <label class="field">
+          <span class="field-label">类型</span>
+          <select id="s-type">
+            <option value="greenhouse">Greenhouse Board</option>
+            <option value="lever">Lever Postings</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Board slug</span>
+          <input type="text" id="s-slug" placeholder="例如 anthropic" required>
+        </label>
+        <label class="field">
+          <span class="field-label">显示名称</span>
+          <input type="text" id="s-name" placeholder="例如 Anthropic" required>
+        </label>
+        <div class="field field-actions">
+          <button type="submit" class="btn btn-mint">添加数据源</button>
+        </div>
+      </form>
+
+      <div class="sources-table-wrap">
+        <table class="sources-table">
+          <thead>
+            <tr>
+              <th>数据源</th>
+              <th>类型</th>
+              <th>标识</th>
+              <th>上次同步</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="sources-body"></tbody>
+        </table>
+      </div>
+
+      <h3 class="sub-title">最近同步日志</h3>
+      <div class="logs" id="logs"></div>
+    </section>
+  </main>
+
+  <dialog class="dialog" id="manual-dialog">
+    <form method="dialog" class="dialog-form" id="manual-form" autocomplete="off">
+      <h2 class="dialog-title">手动添加一条岗位</h2>
+      <p class="dialog-sub">用于内推 / 群内消息 / 官网未开放 API 的岗位，仅保存在本地 SQLite。</p>
+      <label class="field">
+        <span class="field-label">公司 *</span>
+        <input type="text" id="m-company" required maxlength="120">
+      </label>
+      <label class="field">
+        <span class="field-label">岗位名称 *</span>
+        <input type="text" id="m-title" required maxlength="200">
+      </label>
+      <label class="field">
+        <span class="field-label">工作地点</span>
+        <input type="text" id="m-location" maxlength="200" placeholder="例如 北京 / San Francisco, CA">
+      </label>
+      <label class="field">
+        <span class="field-label">申请链接 *</span>
+        <input type="url" id="m-url" required maxlength="500" placeholder="https://">
+      </label>
+      <label class="field">
+        <span class="field-label">岗位类型</span>
+        <select id="m-job_type"></select>
+      </label>
+      <label class="field">
+        <span class="field-label">方向</span>
+        <select id="m-direction"></select>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="m-cancel">取消</button>
+        <button type="submit" class="btn btn-blue">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog dialog-help" id="help-dialog" aria-labelledby="help-title">
+    <div class="help-body">
+      <h2 class="dialog-title" id="help-title">使用说明 &amp; 反馈</h2>
+      <div id="help-content"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="help-close">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

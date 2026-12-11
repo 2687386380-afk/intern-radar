@@ -1,0 +1,1785 @@
+"""Intern & NewGrad Radar 自动化测试（全部离线，不依赖外网）。
+
+运行:  python -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http.client
+import io
+import json
+import os
+import re
+import socket
+import ssl
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+SCRIPTS_DIR = ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import crawler  # noqa: E402
+import db  # noqa: E402
+import export_snapshot  # noqa: E402
+import server  # noqa: E402
+
+NOW = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
+
+GREENHOUSE_PAYLOAD = {
+    "jobs": [
+        {
+            "id": 101,
+            "title": "Software Engineer Intern, Summer 2027",
+            "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/101",
+            "company_name": "Acme AI",
+            "location": {"name": "San Francisco, CA"},
+            "first_published": "2026-12-05T10:00:00-05:00",
+            "updated_at": "2026-12-09T10:00:00-05:00",
+            "application_deadline": "2027-01-31T23:59:59-05:00",
+            "metadata": [
+                {"name": "Career Page Posting Category", "value": ["Engineering", "University Recruiting"]}
+            ],
+        },
+        {
+            "id": 102,
+            "title": "International Policy Lead",  # 不应被当成实习
+            "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/102",
+            "company_name": "Acme AI",
+            "location": {"name": "Dublin, IE"},
+            "first_published": "2026-12-01T10:00:00Z",
+        },
+        {
+            "id": 103,
+            "title": "Machine Learning Engineer, New Grad",
+            "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/103",
+            "company_name": "Acme AI",
+            "location": {"name": "Beijing, China"},
+            "first_published": "2026-12-10T10:00:00Z",
+        },
+        {
+            "id": 104,
+            "title": "Product Manager Intern",
+            "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/104",
+            "company_name": "Acme AI",
+            "location": {"name": "New York, NY"},
+        },
+        {"id": None, "title": "Broken", "absolute_url": ""},
+    ]
+}
+
+LEVER_PAYLOAD = [
+    {
+        "id": "lv-1",
+        "text": "AI Engineering Intern, Operational Safety [Summer 2027]",
+        "hostedUrl": "https://jobs.lever.co/zoox/lv-1",
+        "createdAt": 1794011275431,
+        "categories": {"location": "Foster City, CA", "team": "Safety", "department": "Engineering"},
+        "workplaceType": "onsite",
+    },
+    {
+        "id": "lv-2",
+        "text": "Senior Backend Engineer",
+        "hostedUrl": "https://jobs.lever.co/zoox/lv-2",
+        "createdAt": 1794011275431,
+        "categories": {"location": "Remote"},
+    },
+]
+
+GITHUB_README = """
+## Software Engineering Internship Roles
+<table>
+<thead><tr><th>Company</th><th>Role</th><th>Location</th><th>Application</th><th>Age</th></tr></thead>
+<tbody>
+<tr>
+<td><strong><a href="https://simplify.jobs/c/Planet-Labs">Planet Labs</a></strong></td>
+<td>Software Engineer Intern - Enterprise AI</td>
+<td>SF</td>
+<td><div align="center"><a href="https://job-boards.greenhouse.io/planetlabs/jobs/8448489?utm_source=Simplify"><img src="https://i.imgur.com/fbjwDvo.png" width="50" alt="Apply"></a> <a href="https://simplify.jobs/p/abc"><img src="https://i.imgur.com/aVnQdox.png" width="26" alt="Simplify"></a></div></td>
+<td>0d</td>
+</tr>
+<tr>
+<td>&#128293; <strong><a href="https://simplify.jobs/c/Google">Google</a></strong></td>
+<td>Software Engineering Internship &#127891;</td>
+<td>Seattle, WA</td>
+<td><div align="center"><a href="https://www.google.com/careers/jobs/1"><img src="https://i.imgur.com/fbjwDvo.png" width="50" alt="Apply"></a></div></td>
+<td>3d</td>
+</tr>
+<tr>
+<td>NoLink Co</td>
+<td>Backend Intern</td>
+<td>Remote</td>
+<td>no link here</td>
+<td>1mo</td>
+</tr>
+</tbody>
+</table>
+"""
+
+PIPE_TABLE = """
+| Company | Role | Location | Application | Age |
+| --- | --- | --- | :---: | :---: |
+| Hooli | Data Science Intern | Boston, MA | [Apply](https://hooli.example/jobs/1) | 2d |
+"""
+
+SOURCES = [
+    {"id": "gh:acme", "type": "greenhouse", "slug": "acme", "name": "Acme AI"},
+    {"id": "lv:zoox", "type": "lever", "slug": "zoox", "name": "Zoox"},
+    {
+        "id": "ghub:list",
+        "type": "github_table",
+        "name": "Community List",
+        "url": "https://raw.githubusercontent.com/demo/list/main/README.md",
+        "default_job_type": "intern_summer",
+    },
+]
+
+
+def fake_json(url, timeout=None, retries=1):
+    if "/boards/acme/" in url:
+        return GREENHOUSE_PAYLOAD
+    if "/postings/zoox" in url:
+        return LEVER_PAYLOAD
+    if "greenhouse" in url:
+        return {"jobs": []}
+    if "lever" in url:
+        return []
+    raise AssertionError("unexpected url: %s" % url)
+
+
+def fake_text(url, timeout=None, retries=1):
+    if "README" in url:
+        return GITHUB_README
+    raise AssertionError("unexpected url: %s" % url)
+
+
+# ---------------------------------------------------------------- 分类引擎
+
+class ClassificationTests(unittest.TestCase):
+    def test_intern_word_boundary(self):
+        self.assertEqual(
+            crawler.detect_job_type("Software Engineer Intern"), "intern_summer"
+        )
+        self.assertIsNone(crawler.detect_job_type("International Policy Lead"))
+        self.assertIsNone(crawler.detect_job_type("Internal Communications Manager"))
+
+    def test_season_and_coop(self):
+        self.assertEqual(crawler.detect_job_type("SWE Intern, Summer 2027"), "intern_summer")
+        self.assertEqual(crawler.detect_job_type("暑期实习 - 算法"), "intern_summer")
+        self.assertEqual(crawler.detect_job_type("Software Engineer Co-op"), "intern_daily")
+        self.assertEqual(crawler.detect_job_type("Fall 2027 Intern"), "intern_daily")
+        self.assertEqual(
+            crawler.detect_job_type("Backend Intern", default="intern_daily"), "intern_daily"
+        )
+
+    def test_new_grad(self):
+        self.assertEqual(crawler.detect_job_type("Machine Learning Engineer, New Grad"), "newgrad")
+        self.assertEqual(crawler.detect_job_type("Software Engineer, University Graduate"), "newgrad")
+        self.assertEqual(crawler.detect_job_type("2027 届校招研发工程师"), "newgrad")
+        self.assertIsNone(crawler.detect_job_type("Senior Backend Engineer"))
+
+    def test_intern_wins_over_graduate(self):
+        self.assertEqual(
+            crawler.detect_job_type("Technology Operations Graduate Associate Intern"),
+            "intern_summer",
+        )
+
+    def test_metadata_fallback(self):
+        self.assertEqual(
+            crawler.detect_job_type("Software Engineer", "Emerging Talent Recruiting - Interns"),
+            "intern_summer",
+        )
+        self.assertEqual(
+            crawler.detect_job_type("Software Engineer", "University Recruiting"), "newgrad"
+        )
+
+    def test_directions_multi_label(self):
+        self.assertEqual(crawler.detect_directions("PhD GenAI Research Scientist Intern"), ["research", "ai_ml"])
+        self.assertEqual(crawler.detect_directions("Data Scientist"), ["data_quant"])
+        self.assertEqual(crawler.detect_directions("Frontend Engineer"), ["frontend"])
+        self.assertEqual(crawler.detect_directions("Backend Engineer"), ["backend"])
+        self.assertEqual(crawler.detect_directions("Kernel Engineer, Infrastructure"), ["systems"])
+        self.assertEqual(crawler.detect_directions("Product Manager Intern"), [])
+        self.assertEqual(crawler.detect_directions("Full Stack Engineer"), ["backend", "frontend"])
+
+    def test_region_detection(self):
+        self.assertEqual(crawler.detect_region("San Francisco, CA"), "US")
+        self.assertEqual(crawler.detect_region("Remote - US: Select locations"), "US")
+        self.assertEqual(crawler.detect_region("Beijing, China"), "China")
+        self.assertEqual(crawler.detect_region("上海"), "China")
+        self.assertEqual(crawler.detect_region("Toronto, Canada"), "Global/Remote")
+        self.assertEqual(crawler.detect_region("Dublin, IE"), "Global/Remote")
+        self.assertEqual(crawler.detect_region(""), "Global/Remote")
+
+    def test_classify_rejects_off_topic(self):
+        raw = {"title": "Product Manager Intern", "url": "https://example.com/1",
+               "company": "Acme", "location": "New York, NY"}
+        self.assertIsNone(crawler.classify(raw, SOURCES[0], NOW))
+
+    def test_classify_rejects_bad_url(self):
+        raw = {"title": "Software Engineer Intern", "url": "javascript:alert(1)",
+               "company": "Acme", "location": "Remote"}
+        self.assertIsNone(crawler.classify(raw, SOURCES[0], NOW))
+
+    def test_classify_builds_full_record(self):
+        raw = {
+            "external_id": "1", "company": "Acme AI", "title": "ML Engineer Intern",
+            "location": "Beijing, China", "url": "https://example.com/apply",
+            "posted_at": "2026-12-01T00:00:00Z", "flags": ["faang"], "age_raw": "2d",
+        }
+        job = crawler.classify(raw, SOURCES[0], NOW)
+        self.assertEqual(job["uid"], "greenhouse:acme:1")
+        self.assertEqual(job["job_type"], "intern_summer")
+        self.assertEqual(job["direction"], "ai_ml")
+        self.assertEqual(job["region"], "China")
+        self.assertEqual(job["company"], "Acme AI")
+        self.assertIn("FAANG+", json.loads(job["tags"]))
+        self.assertEqual(job["synced_at"], "2026-12-11T12:00:00Z")
+
+
+# ---------------------------------------------------------------- 解析器
+
+class ParserTests(unittest.TestCase):
+    def test_greenhouse_parse(self):
+        raws = crawler.parse_greenhouse(GREENHOUSE_PAYLOAD, SOURCES[0])
+        self.assertEqual(len(raws), 4)  # id=None 的脏数据被丢弃
+        first = raws[0]
+        self.assertEqual(first["external_id"], "101")
+        self.assertEqual(first["company"], "Acme AI")
+        self.assertEqual(first["location"], "San Francisco, CA")
+        self.assertEqual(first["posted_at"], "2026-12-05T15:00:00Z")
+        self.assertEqual(first["deadline"], "2027-02-01T04:59:59Z")
+        self.assertIn("University Recruiting", first["extra_text"])
+
+    def test_lever_parse(self):
+        raws = crawler.parse_lever(LEVER_PAYLOAD, SOURCES[1])
+        self.assertEqual(len(raws), 2)
+        self.assertEqual(raws[0]["url"], "https://jobs.lever.co/zoox/lv-1")
+        self.assertEqual(raws[0]["location"], "Foster City, CA")
+        self.assertTrue(raws[0]["posted_at"].startswith("2026-"))
+        self.assertIn("Safety", raws[0]["extra_text"])
+
+    def test_github_html_table(self):
+        raws = crawler.parse_github_table(GITHUB_README, SOURCES[2], NOW)
+        self.assertEqual(len(raws), 2)  # 无申请链接的行被丢弃
+        self.assertEqual(raws[0]["company"], "Planet Labs")
+        self.assertEqual(raws[0]["url"], "https://job-boards.greenhouse.io/planetlabs/jobs/8448489?utm_source=Simplify")
+        self.assertEqual(raws[0]["posted_at"], "2026-12-11T12:00:00Z")
+        self.assertEqual(raws[1]["company"], "Google")
+        self.assertEqual(raws[1]["title"], "Software Engineering Internship")
+        self.assertEqual(sorted(raws[1]["flags"]), ["advanced_degree", "faang"])
+        self.assertEqual(raws[1]["posted_at"], "2026-12-08T12:00:00Z")
+        self.assertEqual(raws[1]["age_raw"], "3d")
+
+    def test_github_pipe_table_fallback(self):
+        raws = crawler.parse_github_table(PIPE_TABLE, SOURCES[2], NOW)
+        self.assertEqual(len(raws), 1)
+        self.assertEqual(raws[0]["company"], "Hooli")
+        self.assertEqual(raws[0]["url"], "https://hooli.example/jobs/1")
+
+    def test_github_empty_input(self):
+        self.assertEqual(crawler.parse_github_table("", SOURCES[2], NOW), [])
+
+
+# ---------------------------------------------------------------- 抓取编排
+
+class CrawlTests(unittest.TestCase):
+    def test_crawl_source_greenhouse(self):
+        result = crawler.crawl_source(
+            SOURCES[0], fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["fetched"], 4)
+        self.assertEqual(result["kept"], 2)  # PM 实习 + International 被过滤
+        titles = {job["title"] for job in result["jobs"]}
+        self.assertIn("Software Engineer Intern, Summer 2027", titles)
+        self.assertIn("Machine Learning Engineer, New Grad", titles)
+
+    def test_crawl_source_lever_and_github(self):
+        lever = crawler.crawl_source(
+            SOURCES[1], fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+        )
+        self.assertTrue(lever["ok"])
+        self.assertEqual(lever["kept"], 1)
+        github = crawler.crawl_source(
+            SOURCES[2], fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+        )
+        self.assertTrue(github["ok"])
+        self.assertEqual(github["kept"], 2)
+
+    def test_failure_isolation(self):
+        def flaky_json(url, timeout=None, retries=1):
+            if "acme" in url:
+                raise crawler.SourceError("HTTP 404 Not Found")
+            return LEVER_PAYLOAD
+
+        results = crawler.crawl_all(
+            SOURCES[:2], fetch_json_fn=flaky_json, fetch_text_fn=fake_text, now=NOW
+        )
+        by_id = {r["source_id"]: r for r in results}
+        self.assertFalse(by_id["gh:acme"]["ok"])
+        self.assertIn("404", by_id["gh:acme"]["error"])
+        self.assertEqual(by_id["gh:acme"]["jobs"], [])
+        self.assertTrue(by_id["lv:zoox"]["ok"])
+
+    def test_unknown_source_type_isolated(self):
+        result = crawler.crawl_source({"id": "x", "type": "weird", "name": "x"}, now=NOW)
+        self.assertFalse(result["ok"])
+        self.assertIn("未知数据源类型", result["error"])
+
+    def test_crawl_all_runs_every_source(self):
+        results = crawler.crawl_all(
+            SOURCES, workers=4, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+        )
+        self.assertEqual(len(results), 3)
+        self.assertTrue(all(r["ok"] for r in results))
+
+    def test_crawl_all_honours_per_source_timeout(self):
+        seen = {}
+
+        def recording_text(url, timeout=None, retries=1):
+            seen[url] = timeout
+            return GITHUB_README
+
+        slow_source = dict(SOURCES[2], timeout_seconds=90)
+        crawler.crawl_all(
+            [slow_source], timeout=5, now=NOW,
+            fetch_json_fn=fake_json, fetch_text_fn=recording_text,
+        )
+        self.assertEqual(list(seen.values()), [90.0])
+
+        seen.clear()
+        crawler.crawl_all(
+            [SOURCES[2]], timeout=5, now=NOW,
+            fetch_json_fn=fake_json, fetch_text_fn=recording_text,
+        )
+        self.assertEqual(list(seen.values()), [5])
+
+
+# ---------------------------------------------------------------- 存储
+
+class DatabaseTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        db.init_db(self.conn)
+        self.jobs = []
+        for source in SOURCES[:2]:
+            result = crawler.crawl_source(
+                source, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+            )
+            self.jobs.extend(result["jobs"])
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_upsert_dedupes(self):
+        inserted, updated = db.upsert_jobs(self.conn, self.jobs)
+        self.assertEqual((inserted, updated), (len(self.jobs), 0))
+        inserted, updated = db.upsert_jobs(self.conn, self.jobs)
+        self.assertEqual((inserted, updated), (0, len(self.jobs)))
+        self.assertEqual(db.count_jobs(self.conn), len(self.jobs))
+
+    def test_query_filters(self):
+        db.upsert_jobs(self.conn, self.jobs)
+        self.assertEqual(len(db.query_jobs(self.conn, {})), len(self.jobs))
+        self.assertEqual(len(db.query_jobs(self.conn, {"job_type": "newgrad"})), 1)
+        self.assertEqual(len(db.query_jobs(self.conn, {"region": "China"})), 1)
+        self.assertEqual(len(db.query_jobs(self.conn, {"direction": "ai_ml"})), 2)
+        self.assertEqual(len(db.query_jobs(self.conn, {"q": "Zoox"})), 1)
+        self.assertEqual(len(db.query_jobs(self.conn, {"q": "%"})), 0)  # LIKE 通配符被转义
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        expected = [j for j in self.jobs if j["posted_at"] and j["posted_at"] >= cutoff]
+        self.assertEqual(len(db.query_jobs(self.conn, {"since_days": 1})), len(expected))
+        self.assertEqual(len(db.query_jobs(self.conn, {"limit": 1})), 1)
+
+    def test_facets(self):
+        db.upsert_jobs(self.conn, self.jobs)
+        facets = db.facets(self.conn)
+        self.assertTrue(facets["companies"])
+        self.assertEqual(
+            sum(row["count"] for row in facets["directions"]), len(self.jobs)
+        )
+
+    def test_pipeline_state_machine(self):
+        db.upsert_jobs(self.conn, self.jobs)
+        uid = self.jobs[0]["uid"]
+        with self.assertRaises(ValueError):
+            db.save_pipeline(self.conn, uid, "offer")  # 新建只能 todo / applied
+        entry = db.save_pipeline(self.conn, uid, "todo", notes="先改简历")
+        self.assertEqual(entry["status"], "todo")
+        self.assertIn("applied", entry["allowed_next"])
+
+        with self.assertRaises(ValueError):
+            db.save_pipeline(self.conn, uid, "offer")  # todo -> offer 非法
+        db.save_pipeline(self.conn, uid, "applied", applied_date="2026-12-11")
+        db.save_pipeline(self.conn, uid, "assessment")
+        db.save_pipeline(self.conn, uid, "interview", next_interview="2026-12-20T15:00")
+        final = db.save_pipeline(
+            self.conn, uid, "offer", referral_code="ABC123",
+            next_interview="2026-12-20T15:00",
+        )
+        self.assertEqual(final["status"], "offer")
+        self.assertEqual(final["referral_code"], "ABC123")
+        self.assertEqual(final["next_interview"], "2026-12-20T15:00")
+
+        items = db.list_pipeline(self.conn)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["status_label"], "Offer")
+        self.assertTrue(db.delete_pipeline(self.conn, uid))
+        self.assertFalse(db.delete_pipeline(self.conn, uid))
+
+    def test_pipeline_requires_existing_job(self):
+        with self.assertRaises(ValueError):
+            db.save_pipeline(self.conn, "greenhouse:acme:999", "todo")
+
+    def test_query_jobs_rejects_unknown_skill(self):
+        with self.assertRaises(ValueError):
+            db.query_jobs(self.conn, {"skill": "not_a_skill"})
+
+    def test_manual_job_roundtrip(self):
+        job = db.add_manual_job(self.conn, {
+            "company": "内推公司", "title": "算法实习生", "url": "https://example.com/job",
+            "location": "北京", "job_type": "intern_daily", "direction": "ai_ml",
+            "region": "China", "tags": ["AI / ML"],
+        })
+        self.assertTrue(job["uid"].startswith("manual:"))
+        self.assertTrue(job["is_manual"])
+        self.assertEqual(job["region"], "China")
+        self.assertEqual(len(db.query_jobs(self.conn, {"source_type": "manual"})), 1)
+
+    def test_markdown_export(self):
+        db.upsert_jobs(self.conn, self.jobs)
+        uid = self.jobs[0]["uid"]
+        db.save_pipeline(
+            self.conn, uid, "applied", applied_date="2026-12-11",
+            notes="多轮面试 | 注意准备", referral_code="REF-1",
+        )
+        markdown = db.export_markdown(self.conn)
+        self.assertIn("| 公司 | 岗位 | 地点 | 状态 |", markdown)
+        self.assertIn("已投递", markdown)
+        self.assertIn("多轮面试 \\| 注意准备", markdown)
+        self.assertIn("[投递](https://", markdown)
+
+
+# ---------------------------------------------------------------- HTTP API
+
+class HttpApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmpdir = Path(cls.tmp.name)
+        cls.sources_file = tmpdir / "sources.json"
+        cls.sources_file.write_text(
+            json.dumps({"defaults": {"timeout_seconds": 5, "max_workers": 4}, "sources": SOURCES}),
+            encoding="utf-8",
+        )
+        cls.wall_file = tmpdir / "direct_wall.json"
+        cls.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        cls.app = server.App(tmpdir / "radar.db", cls.sources_file, cls.wall_file)
+        cls.server = server.build_server("127.0.0.1", 0, cls.app)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = "http://127.0.0.1:%d" % cls.port
+        cls._log_patch = mock.patch.object(server.Handler, "log_message", lambda *a, **k: None)
+        cls._log_patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._log_patch.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+        with cls.app.lock:
+            cls.app.conn.close()
+        cls.tmp.cleanup()
+
+    def request(self, path, method="GET", payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read().decode("utf-8"), dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                body = exc.read().decode("utf-8")
+            return exc.code, body, dict(exc.headers)
+
+    def get_json(self, path):
+        status, body, _ = self.request(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_health_and_meta(self):
+        self.assertTrue(self.get_json("/api/health")["ok"])
+        meta = self.get_json("/api/meta")
+        self.assertIn("labels", meta)
+        self.assertIn("transitions", meta["labels"])
+        self.assertEqual(meta["total_jobs"], 0)
+
+    def test_static_contract(self):
+        for path, needle in (
+            ("/", "Intern &amp; NewGrad Radar"),
+            ("/static/app.js", "safeUrl"),
+            ("/static/styles.css", "--blue"),
+        ):
+            status, body, headers = self.request(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn(needle, body)
+            self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+
+    def test_path_traversal_blocked(self):
+        for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/static/nope.js"):
+            status, _body, _headers = self.request(path)
+            self.assertEqual(status, 404, path)
+
+    def test_unknown_api_route(self):
+        status, body, _ = self.request("/api/nope")
+        self.assertEqual(status, 404)
+        self.assertFalse(json.loads(body)["ok"])
+
+    def test_sync_with_mocked_crawler(self):
+        def fake_crawl_all(sources, **kwargs):
+            results = [
+                crawler.crawl_source(
+                    source, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+                )
+                for source in sources
+            ]
+            on_result = kwargs.get("on_result")
+            if on_result is not None:  # 与真实 crawl_all 契约一致：逐源回调
+                for result in results:
+                    on_result(result)
+            results.sort(key=lambda r: r["source_id"])
+            return results
+
+        configured = self.app.load_sources()
+        before = self.get_json("/api/jobs")["count"]
+        with mock.patch.object(server.crawler, "crawl_all", fake_crawl_all):
+            status, body, _ = self.request("/api/sync", method="POST", payload={})
+        self.assertEqual(status, 200, body)
+        summary = json.loads(body)["summary"]
+        self.assertEqual(summary["sources"], len(configured))
+        self.assertEqual(summary["ok_sources"], len(configured))
+        self.assertEqual(summary["fetched"], 8)   # greenhouse 4 + lever 2 + github 2
+        self.assertEqual(summary["kept"], 5)      # 过滤掉 PM 实习 / International / 资深岗
+        self.assertEqual(summary["inserted"], 5)
+
+        jobs = self.get_json("/api/jobs")
+        self.assertEqual(jobs["count"], before + 5)
+        logs = self.get_json("/api/sync/logs")["logs"]
+        self.assertEqual(len(logs), len(configured))
+        self.assertTrue(all(log["ok"] for log in logs))
+
+    def test_manual_job_validation(self):
+        status, body, _ = self.request("/api/jobs/manual", method="POST", payload={
+            "company": "内推公司", "title": "算法实习生", "url": "https://example.com/x",
+            "location": "北京", "job_type": "intern_daily", "direction": "ai_ml",
+        })
+        self.assertEqual(status, 201, body)
+        job = json.loads(body)["job"]
+        self.assertTrue(job["is_manual"])
+
+        status, body, _ = self.request("/api/jobs/manual", method="POST", payload={
+            "company": "X", "title": "Y", "url": "javascript:alert(1)",
+            "job_type": "newgrad", "direction": "ai_ml",
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("http", json.loads(body)["error"])
+
+        status, _body, _ = self.request("/api/jobs/manual", method="POST", payload={
+            "company": "X", "title": "Y", "url": "https://example.com",
+            "job_type": "not_a_type", "direction": "ai_ml",
+        })
+        self.assertEqual(status, 400)
+
+    def test_pipeline_api_flow_and_export(self):
+        status, body, _ = self.request("/api/jobs/manual", method="POST", payload={
+            "company": "Pipeline Co", "title": "SWE Intern", "url": "https://example.com/p",
+            "location": "Remote", "job_type": "intern_summer", "direction": "backend",
+        })
+        self.assertEqual(status, 201, body)
+        uid = json.loads(body)["job"]["uid"]
+        status, body, _ = self.request("/api/pipeline", method="POST",
+                                        payload={"job_uid": uid, "status": "todo"})
+        self.assertEqual(status, 200, body)
+
+        status, body, _ = self.request("/api/pipeline", method="POST",
+                                        payload={"job_uid": uid, "status": "offer"})
+        self.assertEqual(status, 400)
+        self.assertIn("非法状态迁移", json.loads(body)["error"])
+
+        status, body, _ = self.request("/api/pipeline", method="POST", payload={
+            "job_uid": uid, "status": "applied", "applied_date": "2026-12-11",
+            "referral_code": "R-1", "notes": "已内推",
+        })
+        self.assertEqual(status, 200, body)
+
+        items = self.get_json("/api/pipeline")["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["referral_code"], "R-1")
+
+        status, markdown, headers = self.request("/api/pipeline/export.md")
+        self.assertEqual(status, 200)
+        self.assertIn("text/markdown", headers["Content-Type"])
+        self.assertIn("已内推", markdown)
+
+        status, _body, _ = self.request("/api/pipeline/" + urllib.parse.quote(uid),
+                                        method="DELETE")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.get_json("/api/pipeline")["count"], 0)
+
+    def test_add_source_validation(self):
+        status, body, _ = self.request("/api/sources", method="POST",
+                                        payload={"type": "greenhouse", "slug": "acme", "name": "Dup"})
+        self.assertEqual(status, 409)
+
+        status, _body, _ = self.request("/api/sources", method="POST",
+                                        payload={"type": "greenhouse", "slug": "bad slug!", "name": "X"})
+        self.assertEqual(status, 400)
+
+        status, body, _ = self.request("/api/sources", method="POST",
+                                        payload={"type": "lever", "slug": "newco", "name": "NewCo"})
+        self.assertEqual(status, 201, body)
+        saved = json.loads(self.sources_file.read_text(encoding="utf-8"))["sources"]
+        self.assertTrue(any(s["id"] == "lv:newco" for s in saved))
+
+    def test_bad_json_body(self):
+        req = urllib.request.Request(
+            self.base + "/api/pipeline", data=b"{not json",
+            method="POST", headers={"Content-Type": "application/json"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
+        ctx.exception.close()
+
+
+# ---------------------------------------------------------------- 技能缺口分析
+
+def _skill_job(uid, title, direction, tags):
+    return {
+        "uid": uid, "source_id": "test", "source_type": "greenhouse", "source_label": "Test",
+        "company": "Acme", "title": title, "location": "Remote",
+        "url": "https://example.com/" + uid, "job_type": "intern_summer",
+        "direction": direction, "region": "US",
+        "tags": json.dumps(tags, ensure_ascii=False),
+        "posted_at": "2026-12-01T00:00:00Z", "deadline": None, "age_raw": "",
+        "synced_at": "2026-12-11T12:00:00Z", "is_manual": 0,
+    }
+
+
+SKILL_JOBS = [
+    _skill_job("t:1", "Python Backend Engineer Intern", "backend", ["Backend"]),
+    _skill_job("t:2", "C++ Systems Engineer Intern (CUDA)", "systems", ["Systems / Infra"]),
+    _skill_job("t:3", "PyTorch Machine Learning Intern", "ai_ml", ["AI / ML"]),
+    _skill_job("t:4", "Frontend Engineer Intern", "frontend", ["Frontend"]),
+    _skill_job("t:5", "Data Analyst Intern (SQL)", "data_quant", ["Data / Quant"]),
+]
+
+
+class SkillAnalyticsApiTests(unittest.TestCase):
+    """每个用例一套独立临时库，覆盖空库边界与真实命中统计。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmpdir = Path(self.tmp.name)
+        self.sources_file = tmpdir / "sources.json"
+        self.sources_file.write_text(json.dumps({"sources": []}), encoding="utf-8")
+        self.wall_file = tmpdir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        self.app = server.App(tmpdir / "radar.db", self.sources_file, self.wall_file)
+        self.server = server.build_server("127.0.0.1", 0, self.app)
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self._log_patch = mock.patch.object(server.Handler, "log_message", lambda *a, **k: None)
+        self._log_patch.start()
+
+    def tearDown(self):
+        self._log_patch.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        with self.app.lock:
+            self.app.conn.close()
+        self.tmp.cleanup()
+
+    def request(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.read().decode("utf-8")
+
+    def get_json(self, path):
+        status, body = self.request(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def seed(self):
+        with self.app.lock:
+            db.upsert_jobs(self.app.conn, SKILL_JOBS)
+
+    def test_empty_db_returns_zero_counts(self):
+        data = self.get_json("/api/analytics/skills")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["total_jobs"], 0)
+        self.assertEqual(data["directions"], [])
+        self.assertTrue(data["skills"])
+        for skill in data["skills"]:
+            self.assertEqual(skill["count"], 0)
+            self.assertEqual(skill["share"], 0.0)
+        self.assertTrue(data["generated_at"].endswith("Z"))
+
+    def test_counts_match_seeded_jobs(self):
+        self.seed()
+        data = self.get_json("/api/analytics/skills")
+        self.assertEqual(data["total_jobs"], len(SKILL_JOBS))
+        by_key = {skill["key"]: skill for skill in data["skills"]}
+        expected = {
+            "python": 1, "cpp": 1, "cuda_gpu": 1, "pytorch": 1, "ml_llm": 1,
+            "systems_infra": 1, "backend": 1, "frontend": 1, "data_sql": 1,
+            "java": 0, "rust_go": 0, "ts_js": 0, "distributed": 0, "research": 0,
+        }
+        self.assertEqual({key: by_key[key]["count"] for key in expected}, expected)
+        counts = [skill["count"] for skill in data["skills"]]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+        self.assertAlmostEqual(by_key["python"]["share"], round(1 / len(SKILL_JOBS), 4))
+        self.assertEqual(by_key["java"]["share"], 0.0)
+        labels = {row["value"]: row["label"] for row in data["directions"]}
+        self.assertEqual(labels["ai_ml"], "AI / ML")
+
+    def test_skill_filter_returns_counted_jobs(self):
+        self.seed()
+        by_key = {
+            skill["key"]: skill
+            for skill in self.get_json("/api/analytics/skills")["skills"]
+        }
+        for key in ("python", "cuda_gpu", "ml_llm", "data_sql"):
+            jobs = self.get_json("/api/jobs?skill=" + key)
+            self.assertEqual(jobs["count"], by_key[key]["count"], key)
+        titles = [job["title"] for job in self.get_json("/api/jobs?skill=cuda_gpu")["jobs"]]
+        self.assertEqual(titles, ["C++ Systems Engineer Intern (CUDA)"])
+
+    def test_unknown_skill_rejected(self):
+        status, body = self.request("/api/jobs?skill=not_a_skill")
+        self.assertEqual(status, 400)
+        self.assertIn("未知技能", json.loads(body)["error"])
+
+
+# ---------------------------------------------------------------- 静态与配置契约
+
+class StaticContractTests(unittest.TestCase):
+    def read(self, relative: str) -> str:
+        return (ROOT / relative).read_text(encoding="utf-8")
+
+    def test_static_files_exist(self):
+        for name in ("index.html", "styles.css", "app.js"):
+            self.assertTrue((ROOT / "static" / name).is_file(), name)
+
+    def test_no_cdn_or_external_assets(self):
+        patterns = [
+            re.compile(r"""(?:src|href)\s*=\s*["']\s*(?:https?:)?//""", re.I),
+            re.compile(r"url\(\s*['\"]?\s*(?:https?:)?//", re.I),
+            re.compile(r"@import", re.I),
+            re.compile(r"\b(?:unpkg|jsdelivr|cdnjs|googleapis|bootcdn|staticfile)\b", re.I),
+        ]
+        for name in ("index.html", "styles.css", "app.js"):
+            text = self.read("static/" + name)
+            for pattern in patterns:
+                self.assertIsNone(pattern.search(text), "%s 命中 %s" % (name, pattern.pattern))
+
+    def test_no_inline_script_or_style(self):
+        html = self.read("static/index.html")
+        for match in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
+            self.assertIn("src=", match.group(1))
+            self.assertEqual(match.group(2).strip(), "")
+        self.assertIsNone(re.search(r"<style\b", html, re.I))
+        self.assertIsNone(re.search(r"\sstyle\s*=\s*[\"']", html, re.I))
+
+    def test_no_unsafe_dom_sinks(self):
+        script = self.read("static/app.js")
+        for forbidden in ("innerHTML", "outerHTML", "document.write", "eval(", "new Function"):
+            self.assertNotIn(forbidden, script)
+        self.assertIn("textContent", script)
+        self.assertIn("noopener", script)
+
+    def test_skill_radar_panel_contract(self):
+        html = self.read("static/index.html")
+        for needle in ('data-view="skills"', 'id="view-skills"', 'id="skills-summary"',
+                       'id="skill-gaps"', 'id="skill-list"', 'id="skill-chip"'):
+            self.assertIn(needle, html)
+        script = self.read("static/app.js")
+        self.assertIn("/api/analytics/skills", script)
+        self.assertIn("radar-skills", script)
+        self.assertIn("applySkillFilter", script)
+        css = self.read("static/styles.css")
+        self.assertIn(".gap-card", css)
+        self.assertIn(".bar-fill", css)
+
+    def test_funnel_svg_contract(self):
+        html = self.read("static/index.html")
+        self.assertIn('id="funnel"', html)
+        script = self.read("static/app.js")
+        self.assertIn("createElementNS", script)
+        self.assertIn("renderFunnel", script)
+        self.assertIn("转化率", script)
+        css = self.read("static/styles.css")
+        self.assertIn(".funnel-band", css)
+
+    def test_freshness_and_hidden_ui_contract(self):
+        html = self.read("static/index.html")
+        for needle in ('data-fresh="7"', 'data-fresh="30"', 'id="btn-hidden"',
+                       'id="active-filters"', 'id="sync-meta"', 'class="kbd"'):
+            self.assertIn(needle, html)
+        script = self.read("static/app.js")
+        for needle in ("fresh_days", "fresh_basis", "is_new", "/api/jobs/hide",
+                       "hiddenMode", "keydown", "Escape", "单独重试该源",
+                       "全部成功", "部分成功", "离线缓存", "查看已隐藏岗位"):
+            self.assertIn(needle, script)
+        css = self.read("static/styles.css")
+        for needle in (".badge-new", ".badge-age", ".chip", ".active-chip", ".sync-meta"):
+            self.assertIn(needle, css)
+
+    def test_keyboard_shortcuts_contract(self):
+        script = self.read("static/app.js")
+        self.assertIn('event.key === "/"', script)
+        self.assertIn('event.key === "Escape"', script)
+        self.assertIn('$("f-q").focus()', script)
+        self.assertIn("dialog.close()", script)
+
+    def test_mobile_breakpoints_cover_375px(self):
+        css = self.read("static/styles.css")
+        self.assertIn("@media (max-width: 720px)", css)
+        self.assertIn("@media (max-width: 420px)", css)
+
+    def test_no_hardcoded_user_paths(self):
+        tokens = [str(Path.home()), "C:" + os.sep + "Users", "C:/" + "Users"]
+        skip_dirs = {".git", "__pycache__", "data", ".venv"}
+        for path in ROOT.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {
+                ".py", ".js", ".css", ".html", ".json", ".md", ".txt"
+            }:
+                continue
+            if any(part in skip_dirs for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for token in tokens:
+                self.assertNotIn(token, text, "%s 含硬编码路径" % path.name)
+
+    def test_sources_config_is_valid(self):
+        payload = json.loads(self.read("sources.json"))
+        sources = payload["sources"]
+        self.assertGreaterEqual(len(sources), 10)
+        ids = [s["id"] for s in sources]
+        self.assertEqual(len(ids), len(set(ids)), "数据源 id 重复")
+        types = {s["type"] for s in sources}
+        self.assertEqual(types, {"greenhouse", "lever", "github_table"})
+        for source in sources:
+            if source["type"] in ("greenhouse", "lever"):
+                self.assertRegex(source["slug"], r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+                self.assertTrue(source["name"])
+            else:
+                self.assertIn(source["url"].split("/")[2], server.ALLOWED_GITHUB_HOSTS)
+                self.assertIn(source["default_job_type"], crawler.JOB_TYPES)
+
+    def test_direct_wall_links_are_official_https(self):
+        wall = json.loads(self.read("direct_wall.json"))
+        groups = wall["groups"]
+        self.assertGreaterEqual(len(groups), 3)
+        for group in groups:
+            self.assertTrue(group["items"])
+            for item in group["items"]:
+                self.assertTrue(item["name"])
+                self.assertTrue(item["links"])
+                for link in item["links"]:
+                    self.assertTrue(link["url"].startswith("https://"), link["url"])
+                    self.assertTrue(link["label"])
+
+
+# ---------------------------------------------------------------- 网络加固
+
+class _FakeResponse:
+    def __init__(self, payload: bytes = b"{}"):
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self):
+        return self._payload
+
+
+def _http_error(url: str, code: int, reason: str) -> urllib.error.HTTPError:
+    error = urllib.error.HTTPError(url, code, reason, {}, None)
+    error.close()  # 测试里不持有响应体，避免 ResourceWarning
+    return error
+
+
+class NetworkHardeningTests(unittest.TestCase):
+    """SSL 选项、严格证书校验与瞬时错误短退避重试（全部离线 mock）。"""
+
+    def test_ssl_context_enables_ignore_unexpected_eof(self):
+        context = crawler.ssl_context()
+        flag = getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+        if flag:
+            self.assertTrue(context.options & flag, "未启用 OP_IGNORE_UNEXPECTED_EOF")
+
+    def test_ssl_context_keeps_strict_verification(self):
+        context = crawler.ssl_context()
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_ssl_context_is_reused(self):
+        self.assertIs(crawler.ssl_context(), crawler.ssl_context())
+
+    def test_https_request_passes_ssl_context(self):
+        captured = {}
+
+        def fake_urlopen(request, timeout=None, context=None):
+            captured["url"] = request.full_url
+            captured["context"] = context
+            captured["ua"] = request.get_header("User-agent")
+            return _FakeResponse(b'{"jobs": []}')
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", fake_urlopen):
+            payload = crawler.fetch_json("https://example.com/jobs", timeout=1, retries=0)
+        self.assertEqual(payload, {"jobs": []})
+        self.assertIs(captured["context"], crawler.ssl_context())
+        self.assertEqual(captured["ua"], crawler.USER_AGENT)
+
+    def test_http_request_has_no_ssl_context(self):
+        captured = {}
+
+        def fake_urlopen(request, timeout=None, context=None):
+            captured["context"] = context
+            return _FakeResponse(b"plain")
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", fake_urlopen):
+            text = crawler.fetch_text("http://example.com/readme", timeout=1, retries=0)
+        self.assertEqual(text, "plain")
+        self.assertIsNone(captured["context"])
+
+    def test_transient_network_error_is_retried(self):
+        attempts = {"count": 0}
+
+        def flaky(request, timeout=None, context=None):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise urllib.error.URLError("连接被重置")
+            return _FakeResponse(b"ok")
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", flaky), \
+                mock.patch.object(crawler.time, "sleep", lambda _seconds: None):
+            self.assertEqual(crawler.fetch_text("https://example.com", timeout=1), "ok")
+        self.assertEqual(attempts["count"], 2)
+
+    def test_transient_http_status_is_retried_twice(self):
+        attempts = {"count": 0}
+
+        def flaky(request, timeout=None, context=None):
+            attempts["count"] += 1
+            if attempts["count"] <= 2:
+                raise _http_error(request.full_url, 503, "Service Unavailable")
+            return _FakeResponse(b"recovered")
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", flaky), \
+                mock.patch.object(crawler.time, "sleep", lambda _seconds: None):
+            self.assertEqual(crawler.fetch_text("https://example.com", timeout=1), "recovered")
+        self.assertEqual(attempts["count"], 3)
+
+    def test_permanent_http_error_is_not_retried(self):
+        attempts = {"count": 0}
+
+        def failing(request, timeout=None, context=None):
+            attempts["count"] += 1
+            raise _http_error(request.full_url, 404, "Not Found")
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", failing), \
+                mock.patch.object(crawler.time, "sleep", lambda _seconds: None):
+            with self.assertRaises(crawler.SourceError) as ctx:
+                crawler.fetch_json("https://example.com", timeout=1)
+        self.assertIn("404", str(ctx.exception))
+        self.assertEqual(attempts["count"], 1)
+
+    def test_retries_exhausted_raises_source_error(self):
+        attempts = {"count": 0}
+
+        def failing(request, timeout=None, context=None):
+            attempts["count"] += 1
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", failing), \
+                mock.patch.object(crawler.time, "sleep", lambda _seconds: None):
+            with self.assertRaises(crawler.SourceError):
+                crawler.fetch_text("https://example.com", timeout=1)
+        self.assertEqual(attempts["count"], crawler.DEFAULT_RETRIES + 1)
+
+    def test_truncated_response_is_retried(self):
+        attempts = {"count": 0}
+
+        def flaky(request, timeout=None, context=None):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise http.client.IncompleteRead(b"partial", 100)
+            return _FakeResponse(b"complete")
+
+        with mock.patch.object(crawler.urllib.request, "urlopen", flaky), \
+                mock.patch.object(crawler.time, "sleep", lambda _seconds: None):
+            self.assertEqual(crawler.fetch_text("https://example.com", timeout=1), "complete")
+        self.assertEqual(attempts["count"], 2)
+
+
+# ---------------------------------------------------------------- 屏蔽与新鲜度
+
+def _iso_days_ago(days: float, now: datetime | None = None) -> str:
+    moment = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class HiddenAndFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        db.init_db(self.conn)
+        self.jobs = []
+        for source in SOURCES[:2]:
+            result = crawler.crawl_source(
+                source, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+            )
+            self.jobs.extend(result["jobs"])
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_hide_excludes_from_default_query(self):
+        db.upsert_jobs(self.conn, self.jobs)
+        uid = self.jobs[0]["uid"]
+        self.assertTrue(db.hide_job(self.conn, uid))
+        self.assertFalse(db.hide_job(self.conn, uid))  # 重复屏蔽不报错
+        self.assertEqual(db.count_hidden(self.conn), 1)
+
+        visible = {job["uid"] for job in db.query_jobs(self.conn, {})}
+        self.assertNotIn(uid, visible)
+        self.assertIn(uid, {job["uid"] for job in db.query_jobs(self.conn, {"hidden": "all"})})
+        only = db.query_jobs(self.conn, {"hidden": "only"})
+        self.assertEqual([job["uid"] for job in only], [uid])
+
+        hidden = db.list_hidden(self.conn)
+        self.assertEqual([job["uid"] for job in hidden], [uid])
+        self.assertTrue(hidden[0]["hidden_at"].endswith("Z"))
+
+        self.assertTrue(db.unhide_job(self.conn, uid))
+        self.assertFalse(db.unhide_job(self.conn, uid))
+        self.assertIn(uid, {job["uid"] for job in db.query_jobs(self.conn, {})})
+        self.assertEqual(db.count_hidden(self.conn), 0)
+
+    def test_hide_unknown_job_raises(self):
+        with self.assertRaises(ValueError):
+            db.hide_job(self.conn, "greenhouse:acme:999")
+
+    def test_first_seen_is_preserved_across_resync(self):
+        db.upsert_jobs(self.conn, self.jobs)
+        before = {job["uid"]: job["first_seen_at"] for job in db.query_jobs(self.conn, {"hidden": "all"})}
+        self.assertTrue(all(before.values()))
+
+        refreshed = [dict(job, synced_at="2030-01-01T00:00:00Z") for job in self.jobs]
+        db.upsert_jobs(self.conn, refreshed)
+        after = db.query_jobs(self.conn, {"hidden": "all"})
+        self.assertEqual({job["uid"]: job["first_seen_at"] for job in after}, before)
+        self.assertTrue(all(job["synced_at"] == "2030-01-01T00:00:00Z" for job in after))
+
+    def test_annotate_freshness_uses_real_timestamps(self):
+        jobs = [
+            {"posted_at": _iso_days_ago(1, NOW), "first_seen_at": _iso_days_ago(30, NOW)},
+            {"posted_at": _iso_days_ago(20, NOW), "first_seen_at": None},
+            {"posted_at": None, "first_seen_at": _iso_days_ago(10, NOW)},
+            {"posted_at": None, "first_seen_at": None},
+        ]
+        db.annotate_freshness(jobs, now=NOW)
+        self.assertEqual(
+            [(job["fresh_days"], job["fresh_basis"], job["is_new"]) for job in jobs],
+            [(1, "posted", True), (20, "posted", False), (10, "first_seen", False), (None, "", False)],
+        )
+
+    def test_fresh_days_filter_covers_posted_and_first_seen(self):
+        now = datetime.now(timezone.utc)
+        records = []
+        for index, (posted, seen) in enumerate([
+            (_iso_days_ago(1, now), None),
+            (_iso_days_ago(20, now), None),
+            (None, _iso_days_ago(2, now)),
+            (None, None),
+        ]):
+            record = dict(self.jobs[0])
+            record.update(
+                uid="fresh:%d" % index, posted_at=posted, first_seen_at=seen,
+                synced_at=_iso_days_ago(0, now),
+            )
+            records.append(record)
+        db.upsert_jobs(self.conn, records)
+        # 旧库迁移来的历史行没有首次入库时间，保持 NULL，不补造时间戳
+        self.conn.execute("UPDATE jobs SET first_seen_at = NULL WHERE uid = 'fresh:3'")
+        self.conn.commit()
+
+        week = {job["uid"] for job in db.query_jobs(self.conn, {"fresh_days": 7})}
+        self.assertEqual(week, {"fresh:0", "fresh:2"})
+        month = {job["uid"] for job in db.query_jobs(self.conn, {"fresh_days": 30})}
+        self.assertEqual(month, {"fresh:0", "fresh:1", "fresh:2"})
+        everything = db.query_jobs(self.conn, {"hidden": "all"})
+        self.assertEqual(len(everything), 4)
+        unknown = [job for job in everything if job["uid"] == "fresh:3"][0]
+        self.assertIsNone(unknown["fresh_days"])
+        self.assertFalse(unknown["is_new"])
+
+
+# ---------------------------------------------------------------- 打磨后的 API
+
+class RadarPolishApiTests(unittest.TestCase):
+    """独立临时服务：单源刷新、隐藏/恢复、新鲜度筛选、同步状态与自动定时同步。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmpdir = Path(self.tmp.name)
+        self.sources_file = tmpdir / "sources.json"
+        self.sources_file.write_text(
+            json.dumps({"defaults": {"timeout_seconds": 5, "max_workers": 4}, "sources": SOURCES}),
+            encoding="utf-8",
+        )
+        self.wall_file = tmpdir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({"groups": []}), encoding="utf-8")
+        self.app = server.App(tmpdir / "radar.db", self.sources_file, self.wall_file)
+        self.server = server.build_server("127.0.0.1", 0, self.app)
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self._log_patch = mock.patch.object(server.Handler, "log_message", lambda *a, **k: None)
+        self._log_patch.start()
+
+    def tearDown(self):
+        self.app.stop_auto_refresh()
+        self._log_patch.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        with self.app.lock:
+            self.app.conn.close()
+        self.tmp.cleanup()
+
+    # ---------------------------------------------------------- 请求辅助
+    def request(self, path, method="GET", payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read().decode("utf-8"), dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.read().decode("utf-8"), dict(exc.headers)
+
+    def get_json(self, path):
+        status, body, _ = self.request(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def sync(self, payload=None, crawl_all=None):
+        with mock.patch.object(server.crawler, "crawl_all", crawl_all or _ok_crawl_all):
+            status, body, _ = self.request("/api/sync", method="POST", payload=payload or {})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)["summary"]
+
+    def seed(self, jobs):
+        with self.app.lock:
+            db.upsert_jobs(self.app.conn, jobs)
+
+    # ---------------------------------------------------------- 单源刷新
+    def test_single_source_refresh_only_touches_that_source(self):
+        summary = self.sync({"source_id": "gh:acme"})
+        self.assertEqual(summary["sources"], 1)
+        self.assertEqual(summary["ok_sources"], 1)
+        self.assertEqual(summary["status"], "all_ok")
+        self.assertEqual([entry["source_id"] for entry in summary["details"]], ["gh:acme"])
+
+        jobs = self.get_json("/api/jobs")
+        self.assertEqual(jobs["count"], 2)
+        self.assertTrue(all(job["source_id"] == "gh:acme" for job in jobs["jobs"]))
+
+    def test_unknown_source_refresh_returns_404(self):
+        status, body, _ = self.request("/api/sync", method="POST", payload={"source_id": "gh:nope"})
+        self.assertEqual(status, 404)
+        self.assertIn("未找到数据源", json.loads(body)["error"])
+
+    def test_partial_sync_reports_ok_sources_and_inserted(self):
+        summary = self.sync(crawl_all=_partial_crawl_all)
+        self.assertEqual(summary["status"], "partial")
+        self.assertEqual(summary["ok_sources"], 2)
+        self.assertEqual(summary["failed_sources"], 1)
+        self.assertEqual(summary["failed_source_ids"], ["gh:acme"])
+        self.assertEqual(summary["inserted"], 3)  # lever 1 + github 2
+
+    def test_offline_sync_reports_cached_jobs(self):
+        self.sync()  # 先成功抓一次，建立本地缓存
+        summary = self.sync(crawl_all=_offline_crawl_all)
+        self.assertEqual(summary["status"], "offline")
+        self.assertEqual(summary["ok_sources"], 0)
+        self.assertEqual(summary["inserted"], 0)
+        self.assertEqual(summary["cached_jobs"], 5)
+        self.assertTrue(summary["last_success_at"])
+
+    # ---------------------------------------------------------- 同步状态
+    def test_status_reports_sync_times_and_source_health(self):
+        self.sync()
+        sync = self.get_json("/api/status")["sync"]
+        self.assertTrue(sync["last_sync_at"].endswith("Z"))
+        self.assertTrue(sync["last_success_at"].endswith("Z"))
+        self.assertIsNone(sync["next_sync_at"])
+        self.assertFalse(sync["auto_refresh_enabled"])
+        self.assertEqual(sync["auto_refresh_hours"], 0.0)
+        self.assertEqual(sync["cached_jobs"], 5)
+        health = {item["source_id"]: item["status"] for item in sync["sources"]}
+        self.assertEqual(health, {"gh:acme": "ok", "lv:zoox": "ok", "ghub:list": "ok"})
+
+        meta_sync = self.get_json("/api/meta")["sync"]
+        self.assertEqual(meta_sync["sources"], sync["sources"])
+
+    def test_failed_source_health_after_partial_sync(self):
+        self.sync(crawl_all=_partial_crawl_all)
+        sync = self.get_json("/api/status")["sync"]
+        by_id = {item["source_id"]: item for item in sync["sources"]}
+        self.assertEqual(by_id["gh:acme"]["status"], "failed")
+        self.assertIn("503", by_id["gh:acme"]["last"]["error"])
+        self.assertEqual(by_id["lv:zoox"]["status"], "ok")
+
+    # ---------------------------------------------------------- 隐藏 / 恢复
+    def test_hide_and_restore_via_api(self):
+        self.sync()
+        uid = self.get_json("/api/jobs")["jobs"][0]["uid"]
+
+        status, body, _ = self.request("/api/jobs/hide", method="POST", payload={"job_uid": uid})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["hidden_count"], 1)
+
+        self.assertNotIn(uid, {job["uid"] for job in self.get_json("/api/jobs")["jobs"]})
+        hidden = self.get_json("/api/jobs/hidden")
+        self.assertEqual([job["uid"] for job in hidden["jobs"]], [uid])
+        self.assertEqual(self.get_json("/api/meta")["hidden_count"], 1)
+        self.assertIn(uid, {job["uid"] for job in self.get_json("/api/jobs?hidden=all")["jobs"]})
+        self.assertEqual(self.get_json("/api/jobs?hidden=only")["count"], 1)
+
+        status, body, _ = self.request(
+            "/api/jobs/hide/" + urllib.parse.quote(uid), method="DELETE"
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["hidden_count"], 0)
+        self.assertIn(uid, {job["uid"] for job in self.get_json("/api/jobs")["jobs"]})
+        self.assertEqual(self.get_json("/api/jobs/hidden")["count"], 0)
+
+        status, _body, _ = self.request(
+            "/api/jobs/hide/" + urllib.parse.quote(uid), method="DELETE"
+        )
+        self.assertEqual(status, 404)
+
+    def test_hide_validation(self):
+        status, body, _ = self.request("/api/jobs/hide", method="POST", payload={"job_uid": "nope"})
+        self.assertEqual(status, 404)
+        self.assertIn("岗位不存在", json.loads(body)["error"])
+
+        status, _body, _ = self.request("/api/jobs/hide", method="POST", payload={})
+        self.assertEqual(status, 400)
+
+        status, body, _ = self.request("/api/jobs?hidden=weird")
+        self.assertEqual(status, 400)
+        self.assertIn("hidden", json.loads(body)["error"])
+
+    # ---------------------------------------------------------- 新鲜度
+    def test_fresh_days_filter_and_badge_fields(self):
+        now = datetime.now(timezone.utc)
+        template = {
+            "source_id": "gh:acme", "source_type": "greenhouse", "source_label": "Acme AI",
+            "company": "Acme AI", "location": "Remote", "url": "https://example.com/apply",
+            "job_type": "intern_summer", "direction": "ai_ml", "region": "US",
+            "tags": "[]", "deadline": None, "age_raw": "", "is_manual": 0,
+        }
+        records = []
+        for uid, posted, seen in (
+            ("fresh:new", _iso_days_ago(1, now), None),
+            ("fresh:old", _iso_days_ago(20, now), None),
+            ("fresh:seen", None, _iso_days_ago(2, now)),
+            ("fresh:unknown", None, None),
+        ):
+            record = dict(template, uid=uid, title="ML Intern " + uid, posted_at=posted,
+                          first_seen_at=seen, synced_at=_iso_days_ago(0, now))
+            records.append(record)
+        self.seed(records)
+        with self.app.lock:  # 旧库迁移来的历史行没有首次入库时间，保持 NULL
+            self.app.conn.execute("UPDATE jobs SET first_seen_at = NULL WHERE uid = 'fresh:unknown'")
+            self.app.conn.commit()
+
+        week = self.get_json("/api/jobs?fresh_days=7")
+        self.assertEqual({job["uid"] for job in week["jobs"]}, {"fresh:new", "fresh:seen"})
+        by_uid = {job["uid"]: job for job in week["jobs"]}
+        self.assertEqual(by_uid["fresh:new"]["fresh_basis"], "posted")
+        self.assertTrue(by_uid["fresh:new"]["is_new"])
+        self.assertEqual(by_uid["fresh:seen"]["fresh_basis"], "first_seen")
+        self.assertTrue(by_uid["fresh:seen"]["is_new"])
+
+        month = self.get_json("/api/jobs?fresh_days=30")
+        self.assertEqual({job["uid"] for job in month["jobs"]}, {"fresh:new", "fresh:old", "fresh:seen"})
+
+        everything = self.get_json("/api/jobs")["jobs"]
+        unknown = [job for job in everything if job["uid"] == "fresh:unknown"][0]
+        self.assertIsNone(unknown["fresh_days"])
+        self.assertEqual(unknown["fresh_basis"], "")
+        self.assertFalse(unknown["is_new"])
+
+    # ---------------------------------------------------------- 自动定时同步
+    def test_auto_refresh_is_off_by_default_and_stops_cleanly(self):
+        self.assertEqual(self.app.auto_refresh_hours, 0.0)
+        self.assertFalse(self.app.start_auto_refresh())
+        self.assertIsNone(self.app._auto_thread)
+
+        calls = []
+
+        def fake_run_sync(source_id=None):
+            calls.append(source_id)
+            return {}
+
+        with mock.patch.object(self.app, "run_sync", fake_run_sync):
+            self.assertTrue(self.app.start_auto_refresh(interval_seconds=0.05))
+            self.assertTrue(self.app.sync_info()["auto_refresh_enabled"])
+            self.assertTrue(self.app.sync_info()["next_sync_at"].endswith("Z"))
+            deadline = time.time() + 5
+            while not calls and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(calls, "自动定时同步线程未触发")
+            self.app.stop_auto_refresh()
+
+        self.assertIsNone(self.app._auto_thread)
+        self.assertFalse(self.app.sync_info()["auto_refresh_enabled"])
+        self.assertIsNone(self.app.sync_info()["next_sync_at"])
+        self.assertFalse(
+            any(thread.name == "auto-refresh" for thread in threading.enumerate()),
+            "自动同步线程未退出",
+        )
+
+
+def _ok_crawl_all(sources, **kwargs):
+    results = []
+    for source in sources:
+        result = crawler.crawl_source(
+            source, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+        )
+        on_result = kwargs.get("on_result")
+        if on_result is not None:
+            on_result(result)
+        results.append(result)
+    return results
+
+
+def _failing_result(source):
+    return {
+        "source_id": source["id"], "source_name": source.get("name", ""),
+        "source_type": source.get("type", ""), "ok": False, "fetched": 0, "kept": 0,
+        "skipped": 0, "jobs": [], "error": "HTTP 503 Service Unavailable", "duration_ms": 1,
+    }
+
+
+def _partial_crawl_all(sources, **kwargs):
+    results = []
+    for source in sources:
+        result = (
+            _failing_result(source) if source["id"] == "gh:acme"
+            else crawler.crawl_source(
+                source, fetch_json_fn=fake_json, fetch_text_fn=fake_text, now=NOW
+            )
+        )
+        on_result = kwargs.get("on_result")
+        if on_result is not None:
+            on_result(result)
+        results.append(result)
+    return results
+
+
+def _offline_crawl_all(sources, **kwargs):
+    results = []
+    for source in sources:
+        result = _failing_result(source)
+        on_result = kwargs.get("on_result")
+        if on_result is not None:
+            on_result(result)
+        results.append(result)
+    return results
+
+
+# ---------------------------------------------------------------- 静态快照导出
+
+class SnapshotExportTests(unittest.TestCase):
+    """scripts/export_snapshot.py：mock 数据源，校验导出内容与隐私边界。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.sources_file = self.dir / "sources.json"
+        self.sources_file.write_text(
+            json.dumps({"defaults": {"timeout_seconds": 5, "max_workers": 4}, "sources": SOURCES}),
+            encoding="utf-8",
+        )
+        self.wall_file = self.dir / "direct_wall.json"
+        self.wall_file.write_text(json.dumps({
+            "groups": [{
+                "title": "大厂",
+                "items": [{"name": "字节跳动", "tags": ["互联网"],
+                           "links": [{"label": "校招官网", "url": "https://jobs.bytedance.com/"}]}],
+            }],
+        }, ensure_ascii=False), encoding="utf-8")
+        self.out = self.dir / "static" / "data" / "snapshot.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_export(self, crawl_all=None):
+        with mock.patch.object(server.crawler, "crawl_all", crawl_all or _ok_crawl_all), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return export_snapshot.main([
+                "--out", str(self.out),
+                "--sources", str(self.sources_file),
+                "--wall", str(self.wall_file),
+            ])
+
+    def load(self) -> dict:
+        return json.loads(self.out.read_text(encoding="utf-8"))
+
+    def test_snapshot_has_required_sections(self):
+        self.assertEqual(self.run_export(), 0)
+        snapshot = self.load()
+        for key in ("jobs", "direct_wall", "sources", "skills", "generated_at"):
+            self.assertIn(key, snapshot)
+        self.assertTrue(snapshot["generated_at"].endswith("Z"))
+        self.assertEqual(snapshot["total_jobs"], len(snapshot["jobs"]))
+        self.assertEqual(snapshot["total_jobs"], 5)  # 与 mock 源一致，不多不少
+
+        titles = {job["title"] for job in snapshot["jobs"]}
+        self.assertIn("Software Engineer Intern, Summer 2027", titles)
+        self.assertIn("Machine Learning Engineer, New Grad", titles)
+        for job in snapshot["jobs"]:
+            self.assertTrue(job["url"].startswith("https://"))
+            self.assertIn("fresh_days", job)
+            self.assertIn("fresh_basis", job)
+
+    def test_snapshot_wall_sources_and_skills_are_real(self):
+        self.assertEqual(self.run_export(), 0)
+        snapshot = self.load()
+        self.assertEqual(snapshot["direct_wall"]["groups"][0]["items"][0]["name"], "字节跳动")
+        self.assertEqual(
+            [source["id"] for source in snapshot["sources"]],
+            [source["id"] for source in SOURCES],
+        )
+        self.assertTrue(all(source["last"]["ok"] for source in snapshot["sources"]))
+        self.assertEqual(snapshot["skills"]["total_jobs"], snapshot["total_jobs"])
+        # 客户端按 job.skills 过滤，计数必须与雷达一致，否则点击技能会筛出对不上的数量
+        for skill in snapshot["skills"]["skills"]:
+            hits = [job for job in snapshot["jobs"] if skill["key"] in job["skills"]]
+            self.assertEqual(len(hits), skill["count"], skill["key"])
+
+    def test_snapshot_carries_over_first_seen(self):
+        self.assertEqual(self.run_export(), 0)
+        first = {job["uid"]: job["first_seen_at"] for job in self.load()["jobs"]}
+        self.assertTrue(all(first.values()))
+        self.assertEqual(self.run_export(), 0)
+        second = {job["uid"]: job["first_seen_at"] for job in self.load()["jobs"]}
+        self.assertEqual(second, first)
+
+    def test_snapshot_excludes_private_records(self):
+        self.assertEqual(self.run_export(), 0)
+        snapshot = self.load()
+        self.assertNotIn("pipeline", snapshot)
+        self.assertNotIn("hidden_jobs", snapshot)
+        self.assertEqual(snapshot["meta"].get("hidden_count", 0), 0)
+        self.assertEqual(snapshot["meta"].get("pipeline_count", 0), 0)
+        for job in snapshot["jobs"]:
+            for field in ("notes", "referral_code", "applied_date", "next_interview", "status"):
+                self.assertNotIn(field, job)
+
+    def test_empty_crawl_keeps_existing_snapshot(self):
+        self.assertEqual(self.run_export(), 0)
+        before = self.out.read_text(encoding="utf-8")
+        self.assertEqual(self.run_export(crawl_all=_offline_crawl_all), 1)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), before)
+
+    def test_default_output_matches_workflow_path(self):
+        self.assertEqual(export_snapshot.DEFAULT_OUT, ROOT / "static" / "data" / "snapshot.json")
+
+
+# ---------------------------------------------------------------- 图标 / 深色模式 / 工作流 / 降级
+
+class FaviconTests(unittest.TestCase):
+    def setUp(self):
+        self.html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+    def favicon_svg(self) -> str:
+        match = re.search(r'<link\b[^>]*rel="icon"[^>]*>', self.html)
+        self.assertIsNotNone(match, "index.html 缺少内联 favicon")
+        tag = match.group(0)
+        self.assertIn('type="image/svg+xml"', tag)
+        href = re.search(r'href="([^"]+)"', tag).group(1)
+        self.assertTrue(href.startswith("data:image/svg+xml,"), "favicon 必须是内联 data URI")
+        return urllib.parse.unquote(href.split(",", 1)[1])
+
+    def test_favicon_is_inline_svg(self):
+        svg = self.favicon_svg()
+        self.assertIn("<svg", svg)
+        self.assertIn("xmlns='http://www.w3.org/2000/svg'", svg)
+        self.assertIn("viewBox=", svg)
+
+    def test_favicon_is_mint_rounded_base_with_black_stroke(self):
+        svg = self.favicon_svg()
+        rect = re.search(r"<rect\b[^>]*>", svg)
+        self.assertIsNotNone(rect, "缺少圆角底")
+        self.assertIn("#00D2A0", rect.group(0))
+        self.assertIn("rx=", rect.group(0))
+        self.assertIn("#000000", rect.group(0))
+        self.assertIn("stroke-width='2'", rect.group(0))
+
+    def test_favicon_has_sprint_arrow_and_lemon_stars(self):
+        svg = self.favicon_svg()
+        paths = re.findall(r"<path\b[^>]*>", svg)
+        self.assertGreaterEqual(len(paths), 2)
+        self.assertIn("#FFE600", svg)
+        self.assertEqual(svg.count("#FFE600"), 2, "两枚柠檬黄星点")
+        arrow = [p for p in paths if "#FFFFFF" in p]
+        self.assertEqual(len(arrow), 1, "一支向上冲刺的箭头")
+        self.assertIn("stroke-width='2'", arrow[0])
+
+
+class DarkModeContractTests(unittest.TestCase):
+    def setUp(self):
+        self.css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+        self.script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+
+    def dark_block(self) -> str:
+        match = re.search(r'html\[data-theme="dark"\]\s*\{(.*?)\}', self.css, re.S)
+        self.assertIsNotNone(match, "缺少深色主题变量块")
+        return match.group(1)
+
+    def test_color_scheme_is_declared_for_both_themes(self):
+        self.assertIn("color-scheme: light", self.css)
+        self.assertIn("color-scheme: dark", self.dark_block())
+
+    def test_dark_theme_overrides_control_and_chrome_colors(self):
+        block = self.dark_block()
+        for token in (
+            "--control-bg", "--control-ink", "--control-placeholder",
+            "--disabled-bg", "--disabled-ink", "--disabled-line",
+            "--scrollbar-track", "--scrollbar-thumb", "--backdrop",
+        ):
+            self.assertIn(token, block, token)
+
+    def test_controls_declare_explicit_dark_colors(self):
+        self.assertRegex(self.css, r"select option[^{]*\{[^}]*background-color")
+        self.assertRegex(self.css, r"select option[^{]*\{[^}]*color")
+        self.assertRegex(self.css, r"::placeholder[^{]*\{[^}]*color")
+        self.assertRegex(self.css, r"input:disabled[^{]*\{[^}]*background-color")
+        self.assertIn("scrollbar-color", self.css)
+
+    def test_disabled_buttons_do_not_rely_on_opacity(self):
+        match = re.search(r"\.btn:disabled[^{]*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(match)
+        body = match.group(1)
+        self.assertIn("background-color", body)
+        self.assertIn("color", body)
+        self.assertIn("opacity: 1", body)
+
+    def test_funnel_band_text_keeps_contrast_in_dark_mode(self):
+        for index in range(5):
+            self.assertIn(".funnel-count-%d" % index, self.css)
+        self.assertIn("funnel-count-", self.script)
+
+
+class WorkflowContractTests(unittest.TestCase):
+    """无第三方 YAML 依赖：按文本结构校验 GitHub Actions 工作流。"""
+
+    def setUp(self):
+        self.path = ROOT / ".github" / "workflows" / "update-intern-radar.yml"
+        self.text = self.path.read_text(encoding="utf-8")
+
+    def test_workflow_file_exists_and_is_indented_yaml(self):
+        self.assertTrue(self.path.is_file())
+        self.assertNotIn("\t", self.text, "YAML 缩进不能用 Tab")
+        meaningful = [
+            line for line in self.text.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertTrue(meaningful[0].startswith("name:"))
+
+    def test_workflow_runs_every_12_hours(self):
+        self.assertIn("schedule:", self.text)
+        self.assertIn('cron: "0 */12 * * *"', self.text)
+        self.assertIn("workflow_dispatch:", self.text)
+
+    def test_workflow_exports_and_commits_snapshot(self):
+        self.assertIn("actions/checkout@v4", self.text)
+        self.assertIn("actions/setup-python@v5", self.text)
+        self.assertIn("python scripts/export_snapshot.py", self.text)
+        self.assertIn("static/data/snapshot.json", self.text)
+        self.assertIn("git add static/data/snapshot.json", self.text)
+        self.assertIn("git commit", self.text)
+        self.assertIn("git push", self.text)
+
+    def test_workflow_can_write_back_to_repository(self):
+        self.assertIn("permissions:", self.text)
+        self.assertIn("contents: write", self.text)
+
+
+class SnapshotFrontendTests(unittest.TestCase):
+    def setUp(self):
+        self.script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+    def test_api_is_tried_before_snapshot(self):
+        for needle in ('fetch("/api/status"', "detectMode", "loadSnapshot",
+                       'SNAPSHOT_PATH = "./data/snapshot.json"', 'state.mode === "snapshot"'):
+            self.assertIn(needle, self.script)
+
+    def test_snapshot_mode_covers_every_endpoint_used_by_ui(self):
+        for route in ("/api/meta", "/api/jobs", "/api/jobs/hidden", "/api/analytics/skills",
+                      "/api/sources", "/api/sync/logs", "/api/wall", "/api/pipeline",
+                      "/api/jobs/hide"):
+            self.assertIn('"%s"' % route, self.script)
+
+    def test_pipeline_and_hidden_degrade_to_localstorage(self):
+        for needle in ("radar-snapshot-hidden", "radar-snapshot-pipeline",
+                       "window.localStorage", "saveLocalPipeline"):
+            self.assertIn(needle, self.script)
+
+    def test_snapshot_mode_announces_itself_in_topbar(self):
+        self.assertIn('id="snapshot-note"', self.html)
+        self.assertIn("静态快照模式 · 更新于 ", self.script)
+        self.assertIn(" UTC", self.script)
+
+    def test_snapshot_freshness_is_recomputed_client_side(self):
+        self.assertIn("annotateFreshness", self.script)
+        self.assertIn("NEW_WINDOW_DAYS", self.script)
+
+    def test_assets_are_relative_for_subpath_hosting(self):
+        self.assertIn('href="styles.css"', self.html)
+        self.assertIn('src="app.js"', self.html)
+        self.assertNotIn('"/static/', self.html)
+
+
+class HelpFeedbackContractTests(unittest.TestCase):
+    """顶栏「? 说明 & 反馈」弹窗与反馈入口（实时模式与静态快照模式共用同一份静态 DOM）。"""
+
+    def setUp(self):
+        self.html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+
+    def render_body(self) -> str:
+        start = self.script.index("function renderHelpDialog")
+        end = self.script.index("function initHelpDialog")
+        return self.script[start:end]
+
+    def test_topbar_button_exists(self):
+        self.assertIn('id="btn-help"', self.html)
+        self.assertIn("? 说明 &amp; 反馈", self.html)
+
+    def test_dialog_skeleton_is_static_markup(self):
+        for needle in ('id="help-dialog"', 'id="help-content"', 'id="help-close"',
+                       'id="help-title"', 'aria-labelledby="help-title"'):
+            self.assertIn(needle, self.html)
+
+    def test_content_is_rendered_by_dom_without_api_dependency(self):
+        body = self.render_body()
+        self.assertIn('$("help-content")', body)
+        self.assertIn("clear(box)", body)
+        self.assertIn("el(", body)
+        self.assertNotIn("/api/", body)
+        self.assertNotIn("state.mode", body)  # 快照模式同样可用
+
+    def test_onboarding_covers_the_full_flow(self):
+        body = self.render_body()
+        for needle in ("30 秒上手", "新鲜度", "技能缺口", "投递漏斗", "屏蔽",
+                       "本地持久化", "每 12 小时"):
+            self.assertIn(needle, body)
+
+    def test_open_source_positioning(self):
+        body = self.render_body()
+        for needle in ("开源与定位", "Zhuoyi Xie", "多 Agent 协作", "零编造"):
+            self.assertIn(needle, body)
+
+    def test_feedback_channels(self):
+        body = self.render_body()
+        self.assertIn("反馈与探讨", body)
+        self.assertIn("https://github.com/2687386380-afk/intern-radar/issues", body)
+        self.assertIn('"mailto:2687386380@qq.com"', body)
+        self.assertIn("2687386380@qq.com", body)
+        self.assertIn("https://zhuoyixie.com", body)
+
+    def test_email_copy_button(self):
+        self.assertIn("复制邮箱", self.script)
+        self.assertIn("writeText", self.script)
+        self.assertIn("help-copy-buffer", self.css)
+
+    def test_open_close_and_backdrop_wiring(self):
+        self.assertIn('$("btn-help")', self.script)
+        self.assertIn("showModal", self.script)
+        self.assertIn('$("help-close")', self.script)
+        self.assertIn("event.target === dialog", self.script)
+
+    def test_escape_closes_help_dialog_before_clearing_search(self):
+        start = self.script.index("function initShortcuts")
+        end = self.script.index("function initChips")
+        body = self.script[start:end]
+        self.assertIn('$("help-dialog")', body)
+        self.assertLess(
+            body.index('$("help-dialog")'), body.index('$("f-q").value = ""'),
+            "Esc 必须先关说明弹窗，不能顺带清空搜索框",
+        )
+
+    def test_help_dialog_styles_keep_theme_tokens(self):
+        for needle in (".dialog-help", ".help-body", ".help-steps", ".help-links",
+                       ".help-link-row", ".help-link-label"):
+            self.assertIn(needle, self.css)
+
+
+class ReadmeFeedbackTests(unittest.TestCase):
+    def setUp(self):
+        self.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    def test_access_and_feedback_section_is_at_the_top(self):
+        self.assertIn("在线访问", self.readme)
+        self.assertIn("本地运行", self.readme)
+        self.assertLess(self.readme.index("在线访问"), self.readme.index("## 启动"))
+
+    def test_feedback_channels_are_listed(self):
+        self.assertIn("https://github.com/2687386380-afk/intern-radar/issues", self.readme)
+        self.assertIn("2687386380@qq.com", self.readme)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

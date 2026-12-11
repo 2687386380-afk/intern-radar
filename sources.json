@@ -1,0 +1,73 @@
+{
+  "_comment": "所有 source 均为公开、免登录的官方/社区接口。slug 于 2026-12-11 逐一实测可用；新增 slug 见 README.md。",
+  "defaults": {
+    "timeout_seconds": 20,
+    "max_workers": 10
+  },
+  "sources": [
+    { "id": "gh:anthropic", "type": "greenhouse", "slug": "anthropic", "name": "Anthropic" },
+    { "id": "gh:scaleai", "type": "greenhouse", "slug": "scaleai", "name": "Scale AI" },
+    { "id": "gh:togetherai", "type": "greenhouse", "slug": "togetherai", "name": "Together AI" },
+    { "id": "gh:databricks", "type": "greenhouse", "slug": "databricks", "name": "Databricks" },
+    { "id": "gh:mongodb", "type": "greenhouse", "slug": "mongodb", "name": "MongoDB" },
+    { "id": "gh:elastic", "type": "greenhouse", "slug": "elastic", "name": "Elastic" },
+    { "id": "gh:grafanalabs", "type": "greenhouse", "slug": "grafanalabs", "name": "Grafana Labs" },
+    { "id": "gh:mixpanel", "type": "greenhouse", "slug": "mixpanel", "name": "Mixpanel" },
+    { "id": "gh:datadog", "type": "greenhouse", "slug": "datadog", "name": "Datadog" },
+    { "id": "gh:janestreet", "type": "greenhouse", "slug": "janestreet", "name": "Jane Street" },
+    { "id": "gh:virtu", "type": "greenhouse", "slug": "virtu", "name": "Virtu Financial" },
+    { "id": "gh:akunacapital", "type": "greenhouse", "slug": "akunacapital", "name": "Akuna Capital" },
+    { "id": "gh:stripe", "type": "greenhouse", "slug": "stripe", "name": "Stripe" },
+    { "id": "gh:figma", "type": "greenhouse", "slug": "figma", "name": "Figma" },
+    { "id": "gh:airbnb", "type": "greenhouse", "slug": "airbnb", "name": "Airbnb" },
+    { "id": "gh:cloudflare", "type": "greenhouse", "slug": "cloudflare", "name": "Cloudflare" },
+    { "id": "gh:discord", "type": "greenhouse", "slug": "discord", "name": "Discord" },
+    { "id": "gh:duolingo", "type": "greenhouse", "slug": "duolingo", "name": "Duolingo" },
+    { "id": "gh:reddit", "type": "greenhouse", "slug": "reddit", "name": "Reddit" },
+    { "id": "gh:pinterest", "type": "greenhouse", "slug": "pinterest", "name": "Pinterest" },
+    { "id": "gh:dropbox", "type": "greenhouse", "slug": "dropbox", "name": "Dropbox" },
+    { "id": "gh:samsara", "type": "greenhouse", "slug": "samsara", "name": "Samsara" },
+    { "id": "gh:robinhood", "type": "greenhouse", "slug": "robinhood", "name": "Robinhood" },
+    { "id": "gh:instacart", "type": "greenhouse", "slug": "instacart", "name": "Instacart" },
+    { "id": "gh:gitlab", "type": "greenhouse", "slug": "gitlab", "name": "GitLab" },
+    { "id": "gh:vercel", "type": "greenhouse", "slug": "vercel", "name": "Vercel" },
+    { "id": "gh:roblox", "type": "greenhouse", "slug": "roblox", "name": "Roblox" },
+    { "id": "gh:epicgames", "type": "greenhouse", "slug": "epicgames", "name": "Epic Games" },
+    { "id": "gh:twilio", "type": "greenhouse", "slug": "twilio", "name": "Twilio" },
+    { "id": "gh:affirm", "type": "greenhouse", "slug": "affirm", "name": "Affirm" },
+    { "id": "gh:coinbase", "type": "greenhouse", "slug": "coinbase", "name": "Coinbase" },
+    { "id": "gh:gusto", "type": "greenhouse", "slug": "gusto", "name": "Gusto" },
+    { "id": "gh:okta", "type": "greenhouse", "slug": "okta", "name": "Okta" },
+    { "id": "gh:waymo", "type": "greenhouse", "slug": "waymo", "name": "Waymo" },
+    { "id": "gh:nuro", "type": "greenhouse", "slug": "nuro", "name": "Nuro" },
+    { "id": "gh:baidu", "type": "greenhouse", "slug": "baidu", "name": "Baidu USA" },
+    { "id": "gh:didi", "type": "greenhouse", "slug": "didi", "name": "DiDi Labs" },
+    { "id": "lv:zoox", "type": "lever", "slug": "zoox", "name": "Zoox" },
+    { "id": "lv:palantir", "type": "lever", "slug": "palantir", "name": "Palantir" },
+    { "id": "lv:matchgroup", "type": "lever", "slug": "matchgroup", "name": "Match Group" },
+    {
+      "id": "ghub:summer-internships",
+      "type": "github_table",
+      "name": "SimplifyJobs / Pitt CSC 暑期实习榜",
+      "url": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/README.md",
+      "default_job_type": "intern_summer",
+      "timeout_seconds": 90
+    },
+    {
+      "id": "ghub:new-grad",
+      "type": "github_table",
+      "name": "SimplifyJobs New Grad 校招榜",
+      "url": "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/README.md",
+      "default_job_type": "newgrad",
+      "timeout_seconds": 90
+    },
+    {
+      "id": "ghub:off-season",
+      "type": "github_table",
+      "name": "SimplifyJobs 日常/非暑期实习榜",
+      "url": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/README-Off-Season.md",
+      "default_job_type": "intern_daily",
+      "timeout_seconds": 90
+    }
+  ]
+}

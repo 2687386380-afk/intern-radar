@@ -1,0 +1,224 @@
+{
+  "_comment": "国内公司校招/实习直达墙。全部为官方站点入口，链接于 2026-12-11 逐一实测可访问（HTTP 200）。本项目不抓取需要登录的招聘系统，仅提供官方直达入口。",
+  "updated_at": "2026-12-11",
+  "groups": [
+    {
+      "id": "bigtech",
+      "title": "互联网大厂",
+      "desc": "校招与实习均在官方招聘站投递，岗位最全、更新最快。",
+      "items": [
+        {
+          "name": "字节跳动",
+          "tags": ["AI", "推荐", "基础架构", "国际化"],
+          "links": [{ "label": "官方校招", "url": "https://jobs.bytedance.com/campus" }],
+          "note": "校招与实习同一入口，岗位按城市/方向筛选。"
+        },
+        {
+          "name": "腾讯",
+          "tags": ["AI", "游戏", "云", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://join.qq.com/" }],
+          "note": "腾讯校招官网，含技术大咖/青云计划等专项。"
+        },
+        {
+          "name": "阿里巴巴 / 通义",
+          "tags": ["AI", "大模型", "电商", "云"],
+          "links": [{ "label": "官方招聘", "url": "https://talent.alibaba.com/" }],
+          "note": "通义实验室岗位在同一招聘站发布；/campus 路径会跳回首页。"
+        },
+        {
+          "name": "华为",
+          "tags": ["芯片", "系统", "AI", "通信"],
+          "links": [
+            { "label": "应届生 / 实习生招聘", "url": "https://career.huawei.com/reccampportal/portal5/campus-recruitment.html" }
+          ],
+          "note": "华为校园招聘官方页，含天才少年等专项。"
+        },
+        {
+          "name": "美团",
+          "tags": ["AI", "系统", "数据", "本地生活"],
+          "links": [{ "label": "官方校招", "url": "https://zhaopin.meituan.com/web/campus" }],
+          "note": ""
+        },
+        {
+          "name": "拼多多",
+          "tags": ["电商", "AI", "数据", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://careers.pinduoduo.com/campus" }],
+          "note": ""
+        },
+        {
+          "name": "米哈游",
+          "tags": ["游戏", "AI", "图形", "引擎"],
+          "links": [{ "label": "官方校招", "url": "https://jobs.mihoyo.com/#/campus" }],
+          "note": ""
+        },
+        {
+          "name": "快手",
+          "tags": ["AI", "推荐", "视频", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://campus.kuaishou.cn/" }],
+          "note": ""
+        },
+        {
+          "name": "百度",
+          "tags": ["AI", "自动驾驶", "搜索", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://talent.baidu.com/jobs/list" }],
+          "note": ""
+        },
+        {
+          "name": "京东",
+          "tags": ["电商", "AI", "数据", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://campus.jd.com/" }],
+          "note": ""
+        },
+        {
+          "name": "网易",
+          "tags": ["游戏", "AI", "云音乐", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://campus.163.com/" }],
+          "note": ""
+        },
+        {
+          "name": "小红书",
+          "tags": ["AI", "推荐", "社区", "数据"],
+          "links": [{ "label": "官方校招", "url": "https://job.xiaohongshu.com/campus" }],
+          "note": ""
+        },
+        {
+          "name": "滴滴",
+          "tags": ["AI", "自动驾驶", "数据", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://campus.didiglobal.com/" }],
+          "note": ""
+        },
+        {
+          "name": "蚂蚁集团",
+          "tags": ["AI", "金融科技", "数据", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://talent.antgroup.com/campus" }],
+          "note": ""
+        },
+        {
+          "name": "大疆 DJI",
+          "tags": ["机器人", "嵌入式", "AI", "视觉"],
+          "links": [{ "label": "官方校招", "url": "https://we.dji.com/zh-CN/campus" }],
+          "note": ""
+        },
+        {
+          "name": "哔哩哔哩",
+          "tags": ["AI", "推荐", "视频", "系统"],
+          "links": [{ "label": "官方校招", "url": "https://jobs.bilibili.com/campus" }],
+          "note": ""
+        },
+        {
+          "name": "携程",
+          "tags": ["AI", "数据", "系统", "国际化"],
+          "links": [{ "label": "官方校招", "url": "https://campus.ctrip.com/" }],
+          "note": ""
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "title": "AI 独角兽 / 大模型公司",
+      "desc": "岗位多在官网「加入我们」或招聘页发布，建议直接看官网最新公告。",
+      "items": [
+        {
+          "name": "DeepSeek 深度求索",
+          "tags": ["大模型", "推理", "系统", "研究"],
+          "links": [{ "label": "官网（含岗位入口）", "url": "https://www.deepseek.com/" }],
+          "note": "官网首页含岗位入口；本机无法访问独立招聘域名。"
+        },
+        {
+          "name": "月之暗面 Moonshot AI",
+          "tags": ["大模型", "多模态", "推理", "研究"],
+          "links": [{ "label": "官网（加入我们）", "url": "https://www.moonshot.cn/" }],
+          "note": ""
+        },
+        {
+          "name": "智谱 AI",
+          "tags": ["大模型", "Agent", "推理", "研究"],
+          "links": [{ "label": "官网（加入我们）", "url": "https://www.zhipuai.cn/" }],
+          "note": ""
+        },
+        {
+          "name": "MiniMax",
+          "tags": ["大模型", "多模态", "语音", "研究"],
+          "links": [{ "label": "官网（加入我们）", "url": "https://www.minimax.cn/" }],
+          "note": ""
+        },
+        {
+          "name": "阶跃星辰",
+          "tags": ["大模型", "多模态", "研究"],
+          "links": [{ "label": "官网首页", "url": "https://www.stepfun.com/" }],
+          "note": "岗位入口请在站内导航查找。"
+        },
+        {
+          "name": "百川智能",
+          "tags": ["大模型", "医疗", "研究"],
+          "links": [{ "label": "官网首页", "url": "https://www.baichuan-ai.com/" }],
+          "note": "岗位入口请在站内导航查找。"
+        },
+        {
+          "name": "零一万物 01.AI",
+          "tags": ["大模型", "推理", "研究"],
+          "links": [{ "label": "官网（加入我们）", "url": "https://www.lingyiwanwu.com/" }],
+          "note": ""
+        },
+        {
+          "name": "商汤科技",
+          "tags": ["视觉", "大模型", "算力", "研究"],
+          "links": [{ "label": "官方招聘站", "url": "https://hr.sensetime.com/" }],
+          "note": ""
+        },
+        {
+          "name": "旷视科技 MEGVII",
+          "tags": ["视觉", "AI", "系统"],
+          "links": [{ "label": "官网首页", "url": "https://www.megvii.com/" }],
+          "note": "岗位入口请在站内导航查找。"
+        },
+        {
+          "name": "第四范式 4Paradigm",
+          "tags": ["AI 平台", "大模型", "企业服务"],
+          "links": [{ "label": "官网首页", "url": "https://www.4paradigm.com/" }],
+          "note": "岗位入口请在站内导航查找。"
+        },
+        {
+          "name": "宇树科技 Unitree",
+          "tags": ["机器人", "嵌入式", "AI", "控制"],
+          "links": [{ "label": "官网首页", "url": "https://www.unitree.com/" }],
+          "note": "岗位入口请在站内导航查找。"
+        }
+      ]
+    },
+    {
+      "id": "quant",
+      "title": "量化私募",
+      "desc": "量化机构校招节奏快、门槛高，建议关注官网与公众号最新公告。",
+      "items": [
+        {
+          "name": "幻方量化",
+          "tags": ["量化", "AI", "系统", "研究"],
+          "links": [{ "label": "官网（加入我们）", "url": "https://www.high-flyer.cn/" }],
+          "note": "官网首页含加入入口。"
+        },
+        {
+          "name": "九坤投资 Ubiquant",
+          "tags": ["量化", "AI", "系统", "研究"],
+          "links": [
+            { "label": "官网", "url": "https://www.ubiquant.com/" },
+            { "label": "校招投递通道", "url": "https://app.mokahr.com/campus_apply/ubiquantrecruit/37031#/jobs" }
+          ],
+          "note": "校招/实习投递走官方 Moka 通道（梧桐计划、揽月计划）。"
+        },
+        {
+          "name": "灵均投资",
+          "tags": ["量化", "AI", "研究"],
+          "links": [{ "label": "官网（招聘）", "url": "https://www.lingjuninvest.com/" }],
+          "note": ""
+        },
+        {
+          "name": "天演资本",
+          "tags": ["量化", "AI", "研究"],
+          "links": [{ "label": "官网首页", "url": "https://www.tianyancapital.com/" }],
+          "note": "岗位入口请在站内导航查找。"
+        }
+      ]
+    }
+  ]
+}
