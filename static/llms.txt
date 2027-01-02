@@ -34,17 +34,17 @@ Base URL: https://2687386380-afk.github.io/intern-radar/
 
 ### 当前快照统计
 
-- 生成时间：2027-01-01T19:18:05Z（UTC）
-- 真实岗位总数：1866
+- 生成时间：2027-01-02T04:21:05Z（UTC）
+- 真实岗位总数：1856
 
 #### Top 10 高频技能（按命中岗位数降序）
 
-1. Backend（`backend`）：792 个岗位 · 占比 42.44%
-2. Data / SQL（`data_sql`）：479 个岗位 · 占比 25.67%
-3. ML / LLM（`ml_llm`）：394 个岗位 · 占比 21.11%
-4. Systems / Infra（`systems_infra`）：337 个岗位 · 占比 18.06%
-5. Research / PhD（`research`）：276 个岗位 · 占比 14.79%
-6. Frontend（`frontend`）：72 个岗位 · 占比 3.86%
+1. Backend（`backend`）：789 个岗位 · 占比 42.51%
+2. Data / SQL（`data_sql`）：476 个岗位 · 占比 25.65%
+3. ML / LLM（`ml_llm`）：391 个岗位 · 占比 21.07%
+4. Systems / Infra（`systems_infra`）：334 个岗位 · 占比 18.00%
+5. Research / PhD（`research`）：275 个岗位 · 占比 14.82%
+6. Frontend（`frontend`）：72 个岗位 · 占比 3.88%
 7. C++（`cpp`）：11 个岗位 · 占比 0.59%
 8. Distributed（`distributed`）：2 个岗位 · 占比 0.11%
 9. Java（`java`）：2 个岗位 · 占比 0.11%
